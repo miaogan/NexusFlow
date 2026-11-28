@@ -72,6 +72,8 @@ function StageChip({
 export default function Chat() {
   const { kbID } = useOutletContext<LayoutContext>();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [convTotal, setConvTotal] = useState(0);
+  const [convLoading, setConvLoading] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -96,10 +98,25 @@ export default function Chat() {
       // another corpus never shows up with mismatched citations.
       const res = await listConversations(20, 0, kbID);
       setConversations(res.conversations ?? []);
+      setConvTotal(res.total ?? 0);
     } catch {
       // Listing is best-effort; chat errors are surfaced separately.
     }
   }, [kbID]);
+
+  const loadMoreConversations = async () => {
+    if (convLoading || conversations.length >= convTotal) return;
+    setConvLoading(true);
+    try {
+      const res = await listConversations(20, conversations.length, kbID);
+      setConversations((prev) => [...prev, ...(res.conversations ?? [])]);
+      setConvTotal(res.total ?? convTotal);
+    } catch {
+      // Best-effort; keep the currently loaded page.
+    } finally {
+      setConvLoading(false);
+    }
+  };
 
   useEffect(() => {
     void refreshConversations();
@@ -351,7 +368,8 @@ export default function Chat() {
             {conversations.length === 0 ? (
               <p className="px-1 py-3 text-[10px] text-slate-500">暂无历史会话</p>
             ) : (
-              conversations.map((conv) => (
+              <>
+                {conversations.map((conv) => (
                 <button
                   key={conv.id}
                   type="button"
@@ -367,7 +385,18 @@ export default function Chat() {
                     {conv.message_count} 条消息
                   </p>
                 </button>
-              ))
+                ))}
+                {conversations.length < convTotal && (
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreConversations()}
+                    disabled={convLoading}
+                    className="w-full rounded-lg px-2 py-1.5 text-center text-[10px] text-slate-500 transition hover:bg-white/5 hover:text-slate-300 disabled:opacity-50"
+                  >
+                    {convLoading ? "加载中…" : `加载更多（${convTotal - conversations.length}）`}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </aside>

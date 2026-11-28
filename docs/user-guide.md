@@ -114,7 +114,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 
 ### 3.2 检索测试
 
-- 选择召回路由（vector / bm25 / filter / parent / graph）、每路 `top_k` 与最终条数后执行检索。
+- 展开“检索参数”可选择召回路由（向量 / BM25）、每路 `top_k`、最终 `TopN` 与重排模型（留空不重排）后执行检索。
 - 结果会显示融合后的片段与元数据；`meta.retriever=lightrag` 表示该片段来自 LightRAG 图谱路由。
 - 对结果点赞/点踩会写入反馈，用于后续排序惩罚与评测。
 - 空知识库检索返回 `200` 与空结果，不视为故障。
@@ -122,6 +122,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 ### 3.3 智能问答
 
 - 支持多轮对话，回答附带引用角标，可跳转查看原片段。
+- 左侧历史会话按当前知识库过滤，超过一页时可“加载更多”。
 - 若配置了纠错历史，相似问题会参考人工修正后的答案。
 - 回答不满意时可在消息上提交评分或“纠正答案”，纠正内容会进入纠错池。
 - 开启 `RAG_PII_ENABLED=true` 后，邮箱、手机号等会在提示词与上下文中脱敏，审计中记录 `pii.mask`。
@@ -171,7 +172,7 @@ curl -s $GATEWAY/v1/workflows/run -H "Authorization: Bearer $TOKEN" \
 - 工作流通过 `workflow.run` 工具触发（高风险工具）；
 - 其他被标记为 `requires_approval` 的工具调用。
 
-在“审批中心”可以批准或拒绝；批准后工作流从挂起点恢复。对已完成或已拒绝的运行再次决策会返回 `409`。审批记录与审计持久化在 PostgreSQL，重启后仍可查询。
+在“审批中心”可以批准或拒绝；批准后工作流从挂起点恢复。运行详情会列出节点结果、跳过节点，以及 `loop` 节点产生的循环子运行，可点击进入子运行继续查看或审批。对已完成或已拒绝的运行再次决策会返回 `409`。审批记录与审计持久化在 PostgreSQL，重启后仍可查询。
 
 命令行示例：
 
@@ -255,7 +256,7 @@ def verify(secret: str, body: bytes, signature: str) -> bool:
 
 ### 3.9 数据连接器
 
-“连接器”API（控制台通过 Gateway 代理）支持三种类型：
+“数据连接器”页面（`kb:write`）可以在当前知识库下创建、同步与删除连接器；`access_key`、`secret_key`、`dsn` 在服务端加密存储，列表只返回掩码。支持三种类型：
 
 | 类型 | 用途 | 主要配置 |
 | --- | --- | --- |
@@ -280,7 +281,7 @@ curl -s -X POST $GATEWAY/v1/connectors/<connector_id>/sync -H "Authorization: Be
 
 ### 3.10 沙箱
 
-“沙箱 Playground”可以执行 Python / Node 代码，输入通过 `input_json` 传入，输出写入 `output_json`。平台角色需要 `sandbox:execute`（`editor` 及以上）。超时、包安装与网络策略由 `SANDBOX_*` 配置控制。
+“沙箱 Playground”可以执行 Python / Node 代码，输入通过 `input_json` 传入，输出写入 `output_json`；页面支持填写依赖包与环境变量（每行 `KEY=VALUE`）。平台角色需要 `sandbox:execute`（`editor` 及以上）。超时、包安装与网络策略由 `SANDBOX_*` 配置控制。
 
 ### 3.11 用户与知识库权限
 
@@ -292,6 +293,7 @@ curl -s -X POST $GATEWAY/v1/connectors/<connector_id>/sync -H "Authorization: Be
 ### 3.12 用量、审计与指标
 
 - “概览”展示任务数、存储/文件/问答配额使用情况。
+- “反馈审阅”（`user:read`）按正/负反馈筛选评分记录，展示问题、回答、人工纠错与引用片段，便于持续改进检索与生成。
 - “审计日志”可按 `tool.call`、`approval.*`、`pii.mask` 等动作与时间范围查询。
 - Gateway `GET /metrics` 提供 Prometheus 指标；`extras` profile 可启动 Prometheus 与 Grafana：
 

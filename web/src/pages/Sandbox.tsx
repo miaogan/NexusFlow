@@ -32,11 +32,26 @@ const PRESETS: Record<string, { code: string; input: string }> = {
   node: { code: NODE_SAMPLE, input: JSON.stringify({ a: 3, b: 4 }, null, 2) },
 };
 
+/** Parses `KEY=VALUE` lines; returns null when a line is malformed. */
+function parseEnv(raw: string): Record<string, string> | null {
+  const env: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const index = trimmed.indexOf("=");
+    if (index <= 0) return null;
+    env[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
+  }
+  return env;
+}
+
 export default function Sandbox() {
   const [runtime, setRuntime] = useState<"python" | "node">("python");
   const [code, setCode] = useState(PYTHON_SAMPLE);
   const [input, setInput] = useState(PRESETS.python.input);
   const [timeout, setTimeoutSec] = useState(30);
+  const [packages, setPackages] = useState("");
+  const [envVars, setEnvVars] = useState("");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SandboxResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,15 +65,26 @@ export default function Sandbox() {
   };
 
   const handleRun = async () => {
+    const env = parseEnv(envVars);
+    if (env === null) {
+      setError("环境变量格式应为 KEY=VALUE，每行一个");
+      return;
+    }
     setRunning(true);
     setError(null);
     setResult(null);
     try {
+      const pkgs = packages
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
       const res = await executeSandbox({
         code,
         runtime,
         input_json: input.trim() || undefined,
         timeout_seconds: timeout,
+        packages: pkgs.length > 0 ? pkgs : undefined,
+        env_vars: Object.keys(env).length > 0 ? env : undefined,
       });
       setResult(res);
     } catch (e) {
@@ -122,6 +148,32 @@ export default function Sandbox() {
             spellCheck={false}
             className="h-24 w-full resize-none rounded-lg border border-white/10 bg-ink-950 p-3 font-mono text-[12px] text-slate-300 outline-none focus:border-accent/40"
           />
+
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">
+                依赖包（逗号分隔）
+              </span>
+              <input
+                value={packages}
+                onChange={(e) => setPackages(e.target.value)}
+                placeholder="numpy, pandas"
+                className="w-full rounded-lg border border-white/10 bg-ink-950 px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-accent/40"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">
+                环境变量（每行 KEY=VALUE）
+              </span>
+              <textarea
+                value={envVars}
+                onChange={(e) => setEnvVars(e.target.value)}
+                rows={2}
+                placeholder="API_BASE=https://example.com"
+                className="w-full resize-none rounded-lg border border-white/10 bg-ink-950 px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-accent/40"
+              />
+            </label>
+          </div>
         </Card>
 
         <Card title="执行结果">

@@ -6,8 +6,9 @@ Creates (idempotently):
   * an API key for the OpenAI-compatible endpoint (plaintext printed once)
   * a sample hybrid search and a sample chat turn to prove the stack works
   * a default-KB document, a reference KB, workflow definitions/versions/runs,
-    a sandbox SubAgent, webhooks + a test delivery, extra API keys, and demo
-    approvals/audit events (disable with --skip-platform)
+    a sandbox SubAgent, webhooks + a test delivery, extra API keys, a data
+    connector, demo feedback/corrections, and demo approvals/audit events
+    (disable with --skip-platform)
 
 Only the Python standard library is required. The approvals/audit step uses
 `docker exec` against the compose Postgres container when available.
@@ -743,6 +744,78 @@ def seed_durable_approvals_and_audit(user_id: str) -> None:
     print("[platform] seeded demo approvals and audit events")
 
 
+def seed_connectors(token: str, kb_id: str) -> None:
+    """Creates one idle connector; syncing is left to the operator."""
+    status, body = request(
+        "GET", GATEWAY + "/v1/connectors?kb_id=" + urllib.parse.quote(kb_id), token=token,
+    )
+    connectors = (body.get("connectors") or []) if isinstance(body, dict) else []
+    if any(item.get("name") == "demo-web" for item in connectors):
+        print("[platform] connector demo-web already exists")
+        return
+    status, body = request(
+        "POST", GATEWAY + "/v1/connectors", token=token,
+        payload={
+            "name": "demo-web",
+            "kb_id": kb_id,
+            "type": "web_crawler",
+            "config": {
+                "urls": ["https://example.com/docs"],
+                "max_depth": 1,
+                "max_pages": 3,
+                "allow_private": False,
+            },
+        },
+    )
+    if status in (200, 201):
+        print("[platform] created connector demo-web (not synced)")
+    else:
+        print(f"[platform] connector demo-web skipped ({status}): {body}")
+
+
+def seed_feedback(token: str) -> None:
+    """Seeds reviewable ratings plus one correction."""
+    status, body = request("GET", GATEWAY + "/v1/feedback?limit=50", token=token)
+    existing = (body.get("feedback") or []) if isinstance(body, dict) else []
+    if existing:
+        print(f"[platform] feedback already has {len(existing)} record(s)")
+        return
+    entries = [
+        {
+            "message_id": "demo-msg-negative",
+            "trace_id": "demo-trace-feedback-negative",
+            "name": "user.rating",
+            "value": -1,
+            "comment": "演示：答案没有覆盖最新的重排配置项",
+            "query": "如何配置混合检索的重排模型？",
+            "answer": "在检索请求中开启重排即可，模型名称可留空。",
+            "corrected_answer": "在检索参数面板填写重排模型（rerank_model），并按需调整每路 topK 与最终 TopN。",
+            "cited_chunk_ids": ["demo-chunk-rerank"],
+            "meta": {"intent": "knowledge_qa", "demo": "true"},
+        },
+        {
+            "message_id": "demo-msg-positive",
+            "trace_id": "demo-trace-feedback-positive",
+            "name": "user.rating",
+            "value": 1,
+            "comment": "演示：回答准确",
+            "query": "NexusFlow 支持哪些文件格式？",
+            "answer": "控制台支持 PDF / DOCX / TXT / MD / HTML。",
+            "cited_chunk_ids": ["demo-chunk-formats"],
+            "meta": {"intent": "knowledge_qa", "demo": "true"},
+        },
+    ]
+    created = 0
+    for entry in entries:
+        status, body = request("POST", GATEWAY + "/v1/feedback", token=token, payload=entry)
+        if status == 200:
+            created += 1
+        else:
+            print(f"[platform] feedback seed skipped ({status}): {body}")
+    if created:
+        print(f"[platform] seeded {created} feedback record(s)")
+
+
 def seed_default_chat(token: str) -> None:
     status, body = request(
         "GET", GATEWAY + "/v1/conversations?limit=1&offset=0&kb_id=default", token=token,
@@ -762,6 +835,8 @@ def seed_platform(token: str, kb_id: str) -> None:
     seed_subagent(token)
     seed_webhooks(token)
     seed_extra_api_keys(token, kb_id)
+    seed_connectors(token, kb_id)
+    seed_feedback(token)
     seed_durable_approvals_and_audit(me(token))
     seed_default_chat(token)
 

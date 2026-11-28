@@ -30,6 +30,12 @@ export default function Search() {
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showParams, setShowParams] = useState(false);
+  const [vector, setVector] = useState(true);
+  const [bm25, setBm25] = useState(true);
+  const [topK, setTopK] = useState(20);
+  const [finalTopN, setFinalTopN] = useState(5);
+  const [rerank, setRerank] = useState("");
 
   // feedback / trace-breakdown state, scoped to the current result.trace_id
   const [rating, setRating] = useState<number | null>(null);
@@ -55,10 +61,22 @@ export default function Search() {
 
   const handleSearch = async () => {
     if (!query.trim()) return;
+    if (!vector && !bm25) {
+      setError("至少启用一路召回（向量或 BM25）");
+      return;
+    }
     setSearching(true);
     setError(null);
     try {
-      setResult(await runSearch(query.trim(), kbID));
+      setResult(
+        await runSearch(query.trim(), kbID, {
+          vector,
+          bm25,
+          topK,
+          finalTopN,
+          rerankModel: rerank,
+        }),
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setResult(null);
@@ -161,6 +179,93 @@ export default function Search() {
             {searching ? <Spinner /> : "检索"}
           </Button>
         </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-[10px] text-slate-500">
+          <button
+            type="button"
+            onClick={() => setShowParams((value) => !value)}
+            className={`rounded px-2 py-0.5 transition ${
+              showParams ? "bg-accent/10 text-accent" : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
+            }`}
+          >
+            检索参数 {showParams ? "▲" : "▼"}
+          </button>
+          <span>向量 {vector ? "开" : "关"} · BM25 {bm25 ? "开" : "关"}</span>
+          <span>每路 topK {topK} · 最终 TopN {finalTopN}</span>
+          <span>{rerank.trim() ? `重排 ${rerank.trim()}` : "不重排"}</span>
+        </div>
+
+        {showParams && (
+          <div className="mt-2 grid gap-3 rounded-lg border border-white/5 bg-white/[0.02] p-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1.5">
+              <p className="text-[10px] uppercase tracking-wider text-slate-500">召回路由</p>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={vector}
+                  onChange={(e) => setVector(e.target.checked)}
+                  className="accent-[color:var(--accent)]"
+                />
+                向量召回
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={bm25}
+                  onChange={(e) => setBm25(e.target.checked)}
+                  className="accent-[color:var(--accent)]"
+                />
+                BM25 关键词
+              </label>
+            </div>
+            <label className="block">
+              <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">每路 topK</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={topK}
+                onChange={(e) => setTopK(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full rounded-lg border border-white/10 bg-ink-950 px-2 py-1.5 text-[11px] text-slate-200 outline-none focus:border-accent/40"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">最终 TopN</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={finalTopN}
+                onChange={(e) => setFinalTopN(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full rounded-lg border border-white/10 bg-ink-950 px-2 py-1.5 text-[11px] text-slate-200 outline-none focus:border-accent/40"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">重排模型（可选）</span>
+              <input
+                value={rerank}
+                onChange={(e) => setRerank(e.target.value)}
+                placeholder="留空不重排"
+                className="w-full rounded-lg border border-white/10 bg-ink-950 px-2 py-1.5 text-[11px] text-slate-200 outline-none focus:border-accent/40"
+              />
+            </label>
+            <div className="sm:col-span-2 lg:col-span-4">
+              <Button
+                variant="ghost"
+                className="px-2 py-1 text-[10px]"
+                onClick={() => {
+                  setVector(true);
+                  setBm25(true);
+                  setTopK(20);
+                  setFinalTopN(5);
+                  setRerank("");
+                }}
+              >
+                恢复默认
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       <div className="mt-4">

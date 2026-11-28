@@ -14,6 +14,8 @@ import Approvals from "./pages/Approvals";
 import Audit from "./pages/Audit";
 import ApiKeys from "./pages/ApiKeys";
 import Webhooks from "./pages/Webhooks";
+import Connectors from "./pages/Connectors";
+import Feedback from "./pages/Feedback";
 
 export default function App() {
   return (
@@ -33,6 +35,8 @@ export default function App() {
         <Route path="/users" element={<Users />} />
         <Route path="/api-keys" element={<ApiKeys />} />
         <Route path="/webhooks" element={<Webhooks />} />
+        <Route path="/connectors" element={<Connectors />} />
+        <Route path="/feedback" element={<Feedback />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

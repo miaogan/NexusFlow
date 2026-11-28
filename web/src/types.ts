@@ -594,4 +594,78 @@ export interface WorkflowDefinitionInput {
   layout?: Record<string, WorkflowLayoutPoint>;
 }
 
+// ---------- External data connectors ----------
+
+export type ConnectorType = "web_crawler" | "s3_bucket" | "db_query";
+
+/** Per-type connector configuration; secrets arrive masked from the API. */
+export interface ConnectorConfig {
+  // web_crawler
+  urls?: string[];
+  max_depth?: number;
+  max_pages?: number;
+  allow_private?: boolean;
+  // s3_bucket
+  endpoint?: string;
+  bucket?: string;
+  prefix?: string;
+  region?: string;
+  access_key?: string;
+  secret_key?: string;
+  use_ssl?: boolean;
+  max_objects?: number;
+  // db_query
+  dsn?: string;
+  sql?: string;
+  id_column?: string;
+  batch_size?: number;
+  max_rows?: number;
+}
+
+export interface Connector {
+  id: string;
+  kb_id: string;
+  name: string;
+  type: ConnectorType;
+  config: ConnectorConfig;
+  schedule_cron?: string;
+  status: string;
+  sync_cursor?: Record<string, string>;
+  last_sync_at?: string;
+  last_error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConnectorSyncResult {
+  connector_id: string;
+  created: number;
+  skipped: number;
+  failed: number;
+  task_ids?: string[];
+  errors?: string[];
+}
+
+// ---------- Feedback review ----------
+
+export interface FeedbackEntry {
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  subject_id: string;
+  trace_id?: string;
+  conversation_id?: string;
+  message_id?: string;
+  name: string;
+  rating: number;
+  comment?: string;
+  corrected_answer?: string;
+  query?: string;
+  answer?: string;
+  cited_chunk_ids?: string[];
+  meta?: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
 export type { Edge };

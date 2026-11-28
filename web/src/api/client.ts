@@ -5,6 +5,10 @@ import type {
   AuthUser,
   ChatResponse,
   Citation,
+  Connector,
+  ConnectorConfig,
+  ConnectorSyncResult,
+  ConnectorType,
   ConversationDetail,
   ConversationListResponse,
   CreateAPIKeyInput,
@@ -12,6 +16,7 @@ import type {
   CreateWebhookInput,
   CreateWebhookResponse,
   Dag,
+  FeedbackEntry,
   IntentInfo,
   JwtClaims,
   KnowledgeBase,
@@ -309,21 +314,33 @@ export async function retryTask(
   );
 }
 
+export interface SearchOptions {
+  /** Recall routes to enable; both default to true. */
+  vector?: boolean;
+  bm25?: boolean;
+  topK?: number;
+  finalTopN?: number;
+  rerankModel?: string;
+}
+
 export async function runSearch(
   query: string,
   kbID = getActiveKB(),
+  options: SearchOptions = {},
 ): Promise<SearchResponse> {
+  const topK = options.topK ?? 20;
+  const routes: { type: string; top_k: number }[] = [];
+  if (options.vector !== false) routes.push({ type: "vector", top_k: topK });
+  if (options.bm25 !== false) routes.push({ type: "bm25", top_k: topK });
   return request<SearchResponse>(`${GATEWAY_BASE}/v1/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       query,
       kb_id: kbID,
-      routes: [
-        { type: "vector", top_k: 20 },
-        { type: "bm25", top_k: 20 },
-      ],
-      final_top_n: 5,
+      routes,
+      final_top_n: options.finalTopN ?? 5,
+      rerank_model: options.rerankModel?.trim() || undefined,
     }),
   });
 }
@@ -643,6 +660,69 @@ export async function listPermissions(): Promise<{ permissions: PermissionInfo[]
 
 export async function getUsage(): Promise<UsageResponse> {
   return request<UsageResponse>(`${GATEWAY_BASE}/v1/usage`);
+}
+
+// ---------- Feedback review ----------
+
+export interface FeedbackQuery {
+  /** Exact rating filter, e.g. -1 for negative feedback. */
+  rating?: number;
+  limit?: number;
+  offset?: number;
+}
+
+export async function listFeedback(
+  query: FeedbackQuery = {},
+): Promise<{ feedback: FeedbackEntry[]; count: number }> {
+  const params = new URLSearchParams({
+    limit: String(query.limit ?? 20),
+    offset: String(query.offset ?? 0),
+  });
+  if (query.rating !== undefined) params.set("rating", String(query.rating));
+  const res = await request<{ feedback: FeedbackEntry[] | null; count: number }>(
+    `${GATEWAY_BASE}/v1/feedback?${params.toString()}`,
+  );
+  return { feedback: res.feedback ?? [], count: res.count ?? 0 };
+}
+
+// ---------- External data connectors ----------
+
+export async function listConnectors(
+  kbID = getActiveKB(),
+): Promise<{ connectors: Connector[] }> {
+  const res = await request<{ connectors: Connector[] | null }>(
+    `${GATEWAY_BASE}/v1/connectors?kb_id=${encodeURIComponent(kbID)}`,
+  );
+  return { connectors: res.connectors ?? [] };
+}
+
+export interface CreateConnectorInput {
+  name: string;
+  kb_id: string;
+  type: ConnectorType;
+  config: ConnectorConfig;
+  schedule_cron?: string;
+}
+
+export async function createConnector(input: CreateConnectorInput): Promise<Connector> {
+  return request<Connector>(`${GATEWAY_BASE}/v1/connectors`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteConnector(id: string): Promise<{ removed: string }> {
+  return request(`${GATEWAY_BASE}/v1/connectors/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function syncConnector(id: string): Promise<ConnectorSyncResult> {
+  return request<ConnectorSyncResult>(
+    `${GATEWAY_BASE}/v1/connectors/${encodeURIComponent(id)}/sync`,
+    { method: "POST" },
+  );
 }
 
 // ---------- Knowledge base APIs ----------
@@ -1056,6 +1136,17 @@ export async function getWorkflowRun(id: string): Promise<WorkflowRunState> {
   return request<WorkflowRunState>(
     `${GATEWAY_BASE}/v1/workflows/runs/${encodeURIComponent(id)}`,
   );
+}
+
+/** Loop sub-runs spawned by a parent workflow execution. */
+export async function listWorkflowRunChildren(
+  id: string,
+  limit = 50,
+): Promise<{ runs: WorkflowRunState[] }> {
+  const res = await request<{ runs: WorkflowRunState[] | null }>(
+    `${GATEWAY_BASE}/v1/workflows/runs/${encodeURIComponent(id)}/children?limit=${limit}`,
+  );
+  return { runs: res.runs ?? [] };
 }
 
 export async function decideWorkflowRun(

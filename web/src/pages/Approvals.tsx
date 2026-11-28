@@ -6,6 +6,7 @@ import {
   getWorkflowRun,
   hasPermission,
   listApprovals,
+  listWorkflowRunChildren,
   listWorkflowRuns,
 } from "../api/client";
 import type { ToolApproval, WorkflowRunState } from "../types";
@@ -65,6 +66,7 @@ export default function Approvals() {
   const [runLoading, setRunLoading] = useState(false);
   const [runStatus, setRunStatus] = useState("WAITING_APPROVAL");
   const [selectedRun, setSelectedRun] = useState<WorkflowRunState | null>(null);
+  const [childRuns, setChildRuns] = useState<WorkflowRunState[]>([]);
   const [runBusy, setRunBusy] = useState(false);
   const [reason, setReason] = useState("");
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -151,7 +153,12 @@ export default function Approvals() {
   const openRun = async (id: string) => {
     setError(null);
     try {
-      setSelectedRun(await getWorkflowRun(id));
+      const [run, children] = await Promise.all([
+        getWorkflowRun(id),
+        listWorkflowRunChildren(id, 20).catch(() => ({ runs: [] })),
+      ]);
+      setSelectedRun(run);
+      setChildRuns(children.runs);
     } catch (e) {
       setError(errMsg(e));
     }
@@ -478,6 +485,43 @@ export default function Approvals() {
                     </div>
                   )}
                 </div>
+
+                {childRuns.length > 0 && (
+                  <div>
+                    <p className="mb-2 text-[10px] uppercase tracking-wider text-slate-500">
+                      循环子运行 · {childRuns.length}
+                    </p>
+                    <ul className="space-y-1.5">
+                      {childRuns.map((child) => (
+                        <li key={child.id}>
+                          <button
+                            type="button"
+                            onClick={() => void openRun(child.id)}
+                            className={`w-full rounded-lg border px-3 py-2 text-left transition ${
+                              selectedRun.id === child.id
+                                ? "border-accent/40 bg-accent/5"
+                                : "border-white/5 bg-white/[0.02] hover:border-white/15"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-medium text-slate-200">
+                                {child.dag?.name || "子运行"}
+                              </span>
+                              <span className={`rounded px-1.5 py-0.5 text-[9px] ${runClass(child.status)}`}>
+                                {child.status}
+                              </span>
+                              {child.pending_node && <Tag>等待 {child.pending_node}</Tag>}
+                              <span className="ml-auto text-[9px] text-slate-500">
+                                {new Date(child.created_at).toLocaleString()}
+                              </span>
+                            </div>
+                            <p className="mt-1 font-mono text-[9px] text-slate-600">{child.id}</p>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </Card>
