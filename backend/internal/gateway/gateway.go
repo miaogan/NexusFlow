@@ -273,10 +273,6 @@ func (g *Gateway) Router() *gin.Engine {
 	// Workflow DAG validation and execution (proxied to the Go engine).
 	v1.POST("/workflows/validate", RequirePermission("workflow:run"), g.workflowValidate)
 	v1.POST("/workflows/run", RequirePermission("workflow:run"), g.workflowRun)
-	// Runtime bindings: published workflow used by chat / ingest per KB.
-	v1.GET("/workflows/bindings", RequirePermission("workflow:run"), g.workflowBindings)
-	v1.PUT("/workflows/bindings", RequirePermission("workflow:run"), g.workflowBindingPut)
-	v1.DELETE("/workflows/bindings", RequirePermission("workflow:run"), g.workflowBindingDelete)
 	// Saved workflow definitions (create / list / update / delete).
 	v1.GET("/workflows/definitions", RequirePermission("workflow:run"), g.workflowDefinitions)
 	v1.POST("/workflows/definitions", RequirePermission("workflow:run"), g.workflowDefinitionCreate)
@@ -284,6 +280,7 @@ func (g *Gateway) Router() *gin.Engine {
 	v1.PUT("/workflows/definitions/:id", RequirePermission("workflow:run"), g.workflowDefinitionUpdate)
 	v1.DELETE("/workflows/definitions/:id", RequirePermission("workflow:run"), g.workflowDefinitionDelete)
 	v1.POST("/workflows/definitions/:id/publish", RequirePermission("workflow:run"), g.workflowDefinitionPublish)
+	v1.POST("/workflows/definitions/:id/run", RequirePermission("workflow:run"), g.workflowDefinitionRun)
 	v1.POST("/workflows/definitions/:id/unpublish", RequirePermission("workflow:run"), g.workflowDefinitionUnpublish)
 	v1.GET("/workflows/definitions/:id/versions", RequirePermission("workflow:run"), g.workflowDefinitionVersions)
 	v1.POST("/workflows/definitions/:id/rollback", RequirePermission("workflow:run"), g.workflowDefinitionRollback)
@@ -498,6 +495,15 @@ func (g *Gateway) uploadMultipart(c *gin.Context) {
 	if !g.allowUpload(c, header.Size) {
 		return
 	}
+	workflowID := strings.TrimSpace(c.Request.PostForm.Get("workflow_id"))
+	var workflowDef *workflowDefinitionSummary
+	if workflowID != "" {
+		var ok bool
+		workflowDef, ok = g.resolveIngestWorkflow(c, workflowID)
+		if !ok {
+			return
+		}
+	}
 	principal, _ := tenant.From(c.Request.Context())
 	uploadID := uuid.NewString()
 	objectKey := fmt.Sprintf("%s/%s/upload/%s/%s", principal.TenantID, kbID, uploadID, header.Filename)
@@ -546,6 +552,19 @@ func (g *Gateway) uploadMultipart(c *gin.Context) {
 		g.logger.Error("upload register failed", "tenant", principal.TenantID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
+	}
+	if workflowDef != nil {
+		g.startIngestWorkflow(
+			principal.TenantID, principal.UserID, c.GetHeader("x-trace-id"), workflowID,
+			map[string]any{
+				"task_id":     resp.GetTaskId(),
+				"kb_id":       kbID,
+				"file_name":   header.Filename,
+				"file_type":   ext,
+				"object_key":  objectKey,
+				"workflow_id": workflowID,
+			},
+		)
 	}
 	body := gin.H{
 		"task_id":      resp.GetTaskId(),
@@ -620,6 +639,7 @@ func (g *Gateway) listTasks(c *gin.Context) {
 			"created_at":   t.GetCreatedAt(),
 			"updated_at":   t.GetUpdatedAt(),
 			"kb_id":        t.GetKbId(),
+			"workflow_id":  t.GetWorkflowId(),
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"tasks": tasks, "total": resp.GetTotal()})

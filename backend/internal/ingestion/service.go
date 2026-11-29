@@ -123,6 +123,14 @@ func (s *Service) UploadFile(ctx context.Context, req *pb.UploadFileRequest) (*p
 	if objectKey == "" {
 		objectKey = fmt.Sprintf("%s/%s/%s/%s", principal.TenantID, kbID, taskID, req.GetFileName())
 	}
+	fileURL := req.GetPresignedUrl()
+	if fileURL == "" {
+		fileURL = s.presignBase + "/" + objectKey
+	}
+	// Persist the fetchable URL so workflow-driven parses (HTTP pipeline) can
+	// reuse it without a queue payload.
+	metadata["file_url"] = fileURL
+	metadata["object_key"] = objectKey
 
 	contentHash := req.GetContentHash()
 	if contentHash == "" && req.GetMetadata() != nil {
@@ -148,9 +156,17 @@ func (s *Service) UploadFile(ctx context.Context, req *pb.UploadFileRequest) (*p
 		}, nil
 	}
 
-	fileURL := req.GetPresignedUrl()
-	if fileURL == "" {
-		fileURL = s.presignBase + "/" + objectKey
+	// Workflow-driven uploads attach workflow_id: the engine owns parse/index,
+	// so the default queue pipeline must not run.
+	if strings.TrimSpace(metadata["workflow_id"]) != "" {
+		s.logger.Info("upload registered for workflow pipeline", "task_id", task.ID,
+			"tenant", task.TenantID, "kb_id", kbID, "workflow_id", metadata["workflow_id"])
+		return &pb.UploadFileResponse{
+			TaskId:  task.ID,
+			Status:  string(task.State),
+			Message: "task accepted for workflow pipeline",
+			Created: true,
+		}, nil
 	}
 
 	evt, _ := json.Marshal(uploadedEvent{
@@ -577,6 +593,7 @@ func toTaskSummary(t state.Task) *pb.TaskSummary {
 		CreatedAt:   t.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:   t.UpdatedAt.Format(time.RFC3339),
 		KbId:        taskKnowledgeBaseID(t),
+		WorkflowId:  meta["workflow_id"],
 	}
 }
 

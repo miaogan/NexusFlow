@@ -109,6 +109,8 @@ type chatReq struct {
 	Filters        map[string]string `json:"filters"`
 	// ApprovalID replays an approved high-risk tool call.
 	ApprovalID string `json:"approval_id"`
+	// WorkflowID selects the workflow fixed for this conversation.
+	WorkflowID string `json:"workflow_id,omitempty"`
 }
 
 func (g *Gateway) chat(c *gin.Context) {
@@ -122,7 +124,10 @@ func (g *Gateway) chat(c *gin.Context) {
 	if !g.allowQuery(c) {
 		return
 	}
-	body = g.augmentChatWithWorkflow(c, body)
+	body, ok = g.augmentChatWithWorkflow(c, body)
+	if !ok {
+		return
+	}
 	if status := g.proxyRAG(c, http.MethodPost, "/v1/chat", body); status >= 200 && status < 300 {
 		g.recordQuery(c)
 	}
@@ -141,7 +146,10 @@ func (g *Gateway) chatStream(c *gin.Context) {
 	if !g.allowQuery(c) {
 		return
 	}
-	body = g.augmentChatWithWorkflow(c, body)
+	body, ok = g.augmentChatWithWorkflow(c, body)
+	if !ok {
+		return
+	}
 	resp, err := g.rag.do(c, http.MethodPost, "/v1/chat/stream", body)
 	if err != nil {
 		g.logger.Error("rag agent stream failed", "error", err)

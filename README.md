@@ -200,15 +200,15 @@ make web-dev        # http://localhost:5173
 | --- | --- | --- |
 | 登录 / 注册 | `/login` | 账号密码登录、自助注册、匿名浏览 |
 | 概览 | `/` | 任务统计、租户存储/文件/问答配额、最近任务、待审批数与最近工作流运行（需 `workflow:run`） |
-| 文件管理 | `/files` | 按知识库上传、查看状态、级联删除与重建索引（viewer 只读） |
+| 文件管理 | `/files` | 按知识库上传、上传前选择处理工作流、查看状态、级联删除与重建索引（viewer 只读） |
 | 任务中心 | `/tasks` | 任务列表、状态过滤、自动轮询、详情 |
 | 检索测试 | `/search` | 向量 / BM25 / 图谱多路召回、topK / 最终 TopN / 重排参数、赞/踩反馈与链路分解 |
-| 智能问答 | `/chat` | 多轮 RAG 问答、过程节点、检索知识、正文引用一键跳转、历史会话分页 |
+| 智能问答 | `/chat` | 多轮 RAG 问答、每会话选择工作流、过程节点、引用跳转、历史会话分页 |
 | SubAgent 管理 | `/subagents` | 自定义 HTTP / Sandbox Agent 的注册、技能声明、在线调试（需 `user:read`，写操作需 `user:write`） |
 | 用户管理 | `/users` | 用户 CRUD、角色与权限点管理（需 `user:read`） |
 | 反馈审阅 | `/feedback` | 正/负反馈与“仅看纠错”筛选、问题与回答回看、人工纠错与引用片段（需 `user:read`） |
 | 沙箱 Playground | `/sandbox` | 自定义代码执行、依赖包与环境变量、输入/输出合约调试 |
-| 工作流编排 | `/workflow` | 拖拽节点、连线、DAG 校验与试运行；发布后可绑定为知识库的问答/向量化运行时 |
+| 工作流编排 | `/workflow` | 拖拽节点、连线、DAG 校验与试运行；发布后可在问答/上传时按需选择 |
 | 审批中心 | `/approvals` | 工具审批收件箱与工作流运行列表 / 节点时间线 / 循环子运行 / 批准恢复（需 `workflow:run`） |
 | 审计日志 | `/audit` | 按动作、决策与时间范围查询，支持条数选择、自动刷新与 CSV 导出（需 `trace:read`） |
 | 数据连接器 | `/connectors` | 站点抓取 / S3 / 数据库连接器的创建、手动同步与删除（需 `kb:write`） |
@@ -308,7 +308,7 @@ PENDING → FETCHED → PARSING → PARSED → CHUNKED → EMBEDDED → INDEXED 
 
 **DAG 引擎**（`backend/internal/workflow`）：校验节点类型、引用完整性与环路，按拓扑层级并发执行就绪节点，上游输出写入共享 `ExecutionContext`。
 
-**运行时绑定**（`workflow_bindings`）：已发布工作流可按「知识库 + 用途」绑定，每用途唯一。`chat` 绑定在每次问答（`/v1/chat`、`/chat/stream`、OpenAI 兼容端点）前执行，`query` 节点优先使用本次问题与知识库，召回片段及 `context/answer/summary/text` 输出注入 system prompt；无绑定、执行失败或超过 8 秒时自动跳过，引用角标仍来自常规检索。`ingest` 绑定在文件索引或重建索引完成后由 processing-worker 异步触发，输入含 `task_id` / `kb_id` / `file_name` / `chunks`。绑定只接受已发布工作流，问答用途拒绝 `human_approval`；转草稿后绑定保留但暂停生效，删除定义会清理绑定。
+**使用层工作流选择**：工作流不再绑定知识库，而是在使用时按次选择。问答输入框可选择一条已发布工作流并固定到会话（`rag_conversations.workflow_id`），网关在调用 RAG 前执行它，把 `query.chunks`、SubAgent `data` 与 `context/answer/summary/text` 注入 system prompt；执行失败或超过 8 秒自动跳过，引用角标仍来自常规检索。文件上传时可选择一条包含 `parse`/`index` 节点的工作流， ingestion 跳过默认队列，由引擎通过 `ingest → parse → index` 节点调用 processing-worker 的 HTTP 流水线（`PROCESSING_TARGET`），解析与索引失败会将任务置为 `FAILED`；不选则走原有队列流水线。`ingest/parse/index` 在手动试运行且无 `task_id` 时仍为声明式节点。
 
 **控制流节点**：`condition` 按 `field`（`${node.field}` / `node.field` / 字面量）与 `equals` / `not_equals` / `in` / `contains`（缺省真值判断）选择 `then` / `else` 分支；引擎跳过“从被丢弃目标可达且从选中目标不可达”的节点，汇聚节点仍会执行，结果返回 `skipped` 列表。`loop` 对 `items`（或 `items_from`）逐元素并发执行 `sub_dag`（`max_concurrency` 默认 4、上限 16），每项输入为 `item` / `index`，聚合 `count` / `failed` / `results`；默认任一元素失败即整体失败，`continue_on_error=true` 可收集部分结果。配置 RunStore 时每次迭代会作为子运行持久化（`parent_run_id` / `parent_node_id` / `parent_index`），可经 `GET /v1/workflows/runs/{id}/children` 查看，且不进入顶层运行列表、不重复发 Webhook。`then` / `else` 必须是 condition 的下游，嵌套 loop 在 `/v1/workflows/validate` 阶段拒绝。
 
@@ -437,7 +437,8 @@ flowchart LR
 | `GET /v1/workflows/runs`、`/v1/workflows/runs/{id}` | `workflow:run` | 运行列表（仅顶层）/ 详情 |
 | `GET /v1/workflows/runs/{id}/children` | `workflow:run` | loop 节点各次迭代的持久化子运行 |
 | `POST /v1/workflows/runs/{id}/{approve,resume}` | `workflow:run` | 审批并恢复挂起的 run，重复审批 409 |
-| `GET/PUT/DELETE /v1/workflows/bindings` | `workflow:run` | 按知识库绑定问答/向量化工作流，或查询/解除绑定 |
+| `POST /v1/workflows/definitions/{id}/run` | `workflow:run`（服务侧用服务令牌直连引擎） | 按定义运行（问答注入 / 上传流水线），仅已发布版本且分类匹配（`chat` / `ingest`） |
+| `DELETE /v1/workflows/definitions/{id}` | `workflow:run`；清理关联文档需 `task:write` | 有文档由该工作流向量化时返回 409 与 `related_tasks`；带 `?purge_related=true` 则先级联删除这些任务再删除工作流 |
 | `GET /v1/approvals`、`/v1/approvals/{id}` | `workflow:run` | 工具审批待办 / 详情 |
 | `POST /v1/approvals/{id}/decide` | `workflow:run` | 批准 / 拒绝高风险工具 |
 | `GET /v1/audit` | `trace:read` | 工具 / 审批 / PII 审计查询，支持 `since` / `until`（RFC3339 或 unix 秒） |

@@ -380,7 +380,11 @@ class ChatService:
                     )
             else:
                 conv = self._store.create(
-                    tenant_id, user_id, message[:40], req.kb_id or "default"
+                    tenant_id,
+                    user_id,
+                    message[:40],
+                    req.kb_id or "default",
+                    req.workflow_id or "",
                 )
             history, summary = self._prepare_history(conv, tenant_id)
 
@@ -564,6 +568,7 @@ class ChatService:
                     user_id,
                     message[:40],
                     req.kb_id or "default",
+                    req.workflow_id or "",
                 )
             history, summary = await run_in_threadpool(
                 self._prepare_history, conv, tenant_id
@@ -810,6 +815,7 @@ class ChatService:
         summary = {
             "id": conv["id"],
             "kb_id": conv.get("kb_id") or "default",
+            "workflow_id": conv.get("workflow_id") or "",
             "title": conv["title"],
             "message_count": conv.get("message_count") or len(messages),
             "created_at": conv["created_at"],

@@ -2,22 +2,24 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/nexusflow/nexusflow/backend/internal/config"
 	"github.com/nexusflow/nexusflow/backend/internal/indexing"
 	"github.com/nexusflow/nexusflow/backend/internal/mineru"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/broker"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/grpcserver"
+	"github.com/nexusflow/nexusflow/backend/internal/platform/httpserver"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/log"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/metrics"
 	"github.com/nexusflow/nexusflow/backend/internal/processing"
 	"github.com/nexusflow/nexusflow/backend/internal/state"
 	"github.com/nexusflow/nexusflow/backend/internal/store"
 	"github.com/nexusflow/nexusflow/backend/internal/webhook"
-	"github.com/nexusflow/nexusflow/backend/internal/workflowclient"
 	pb "github.com/nexusflow/nexusflow/backend/pb/vectorization/v1"
 	"google.golang.org/grpc"
 )
@@ -88,41 +90,33 @@ func main() {
 
 	// Production indexing: parsed Markdown is written to the real vector store
 	// through the LlamaIndex service (chunk + embed + Qdrant upsert).
+	var idxr *indexing.Indexer
 	if cfg.LlamaIndexURL != "" {
 		idxOpts := []indexing.Option{}
 		if publisher != nil {
 			idxOpts = append(idxOpts, indexing.WithEventPublisher(publisher))
 		}
-		// Bound ingest workflows react to freshly indexed content.
-		if wfClient := workflowclient.New(cfg.WorkflowTarget, cfg.WorkflowServiceToken); wfClient != nil {
-			idxOpts = append(idxOpts, indexing.WithAfterIndex(
-				func(ctx context.Context, input indexing.AfterIndexInput) {
-					runID, bound, err := wfClient.RunBound(
-						ctx, input.TenantID, "processing-worker", input.KBID, "ingest",
-						map[string]any{
-							"task_id":   input.TaskID,
-							"kb_id":     input.KBID,
-							"file_name": input.FileName,
-							"chunks":    input.Chunks,
-						},
-					)
-					if err != nil {
-						logger.Warn("ingest workflow trigger failed",
-							"task_id", input.TaskID, "kb_id", input.KBID, "error", err)
-						return
-					}
-					if bound {
-						logger.Info("ingest workflow triggered",
-							"task_id", input.TaskID, "kb_id", input.KBID, "run_id", runID)
-					}
-				},
-			))
-		}
-		idxr := indexing.New(indexing.NewLlamaIndexIndexer(cfg.LlamaIndexURL, 0), st, logger, idxOpts...)
+
+		idxr = indexing.New(indexing.NewLlamaIndexIndexer(cfg.LlamaIndexURL, 0), st, logger, idxOpts...)
 		b.Subscribe(cfg.QueueTopicParsed, idxr.Handle)
 		logger.Info("llamaindex indexing enabled", "url", cfg.LlamaIndexURL)
 	} else {
 		logger.Warn("LLAMAINDEX_URL is empty, parsed documents will not be indexed")
+	}
+
+	// Workflow-driven uploads call these endpoints instead of the queue.
+	if cfg.ProcessingHTTPAddr != "" {
+		pipeline := processing.NewPipelineAPI(worker, idxr, st, objects, cfg.WorkflowServiceToken)
+		srv := &http.Server{
+			Addr:              cfg.ProcessingHTTPAddr,
+			Handler:           pipeline.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			if err := httpserver.Serve(ctx, srv, logger); err != nil {
+				logger.Warn("pipeline http server stopped", "error", err)
+			}
+		}()
 	}
 
 	parseSvc := processing.NewParseService(client, st, logger)

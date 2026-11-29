@@ -203,10 +203,17 @@ func main() {
 	wfRegistry := workflow.NewRegistry()
 	wfRegistry.Register(workflow.NoopNode{})
 	wfRegistry.Register(workflow.SetNode{})
-	// Ingest/parse/index stay declarative; query and sandbox execute for real
-	// once their gRPC clients are wired below.
-	for _, stage := range []string{"ingest", "parse", "index"} {
-		wfRegistry.Register(workflow.StageNode{Name: stage})
+	// Ingest/parse/index execute through the processing pipeline when its HTTP
+	// target is configured; otherwise they stay declarative.
+	if cfg.ProcessingTarget != "" {
+		pipeline := workflow.NewPipelineClient(cfg.ProcessingTarget, cfg.WorkflowServiceToken, 15*time.Minute)
+		for _, stage := range []string{"ingest", "parse", "index"} {
+			wfRegistry.Register(workflow.NewPipelineNode(stage, pipeline))
+		}
+	} else {
+		for _, stage := range []string{"ingest", "parse", "index"} {
+			wfRegistry.Register(workflow.StageNode{Name: stage})
+		}
 	}
 	nl2sqlOpts := []workflow.NL2SQLOption{
 		workflow.WithNL2SQLMaxRows(cfg.NL2SQLMaxRows),
@@ -361,7 +368,6 @@ func main() {
 			workflow.WithServiceToken(cfg.WorkflowServiceToken),
 			workflow.WithRunStore(wfRunStore),
 			workflow.WithDefinitionStore(workflow.DefinitionStoreFor(wfRunStore)),
-			workflow.WithBindingStore(workflow.BindingStoreFor(wfRunStore)),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

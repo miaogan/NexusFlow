@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/nexusflow/nexusflow/backend/internal/tenant"
 	"github.com/nexusflow/nexusflow/backend/internal/webhook"
+	pb "github.com/nexusflow/nexusflow/backend/pb/vectorization/v1"
 )
 
 const maxWorkflowBodyBytes = 4 << 20 // 4 MiB
@@ -23,6 +25,8 @@ type workflowProxy struct {
 	baseURL      string
 	serviceToken string
 	client       *http.Client
+	// longClient covers workflow-driven parse/index runs that may take minutes.
+	longClient *http.Client
 }
 
 func newWorkflowProxy(raw, serviceToken string) *workflowProxy {
@@ -34,6 +38,7 @@ func newWorkflowProxy(raw, serviceToken string) *workflowProxy {
 		baseURL:      raw,
 		serviceToken: serviceToken,
 		client:       &http.Client{Timeout: 120 * time.Second},
+		longClient:   &http.Client{Timeout: 30 * time.Minute},
 	}
 }
 
@@ -103,28 +108,6 @@ func (g *Gateway) workflowDefinitions(c *gin.Context) {
 	g.proxyWorkflow(c, http.MethodGet, "/v1/workflows/definitions")
 }
 
-// Workflow runtime bindings: which published workflow powers chat/ingest for
-// a knowledge base.
-func (g *Gateway) workflowBindings(c *gin.Context) {
-	path := "/v1/workflows/bindings"
-	if query := c.Request.URL.Query().Encode(); query != "" {
-		path += "?" + query
-	}
-	g.proxyWorkflow(c, http.MethodGet, path)
-}
-
-func (g *Gateway) workflowBindingPut(c *gin.Context) {
-	g.proxyWorkflow(c, http.MethodPut, "/v1/workflows/bindings")
-}
-
-func (g *Gateway) workflowBindingDelete(c *gin.Context) {
-	path := "/v1/workflows/bindings"
-	if query := c.Request.URL.Query().Encode(); query != "" {
-		path += "?" + query
-	}
-	g.proxyWorkflow(c, http.MethodDelete, path)
-}
-
 func (g *Gateway) workflowDefinitionCreate(c *gin.Context) {
 	g.proxyWorkflow(c, http.MethodPost, "/v1/workflows/definitions")
 }
@@ -141,15 +124,90 @@ func (g *Gateway) workflowDefinitionUpdate(c *gin.Context) {
 	)
 }
 
+// workflowDefinitionDelete removes a definition. Documents vectorized by that
+// workflow are detected first: callers must opt into deleting them with
+// purge_related=true, otherwise the request is rejected with their count.
 func (g *Gateway) workflowDefinitionDelete(c *gin.Context) {
+	id := c.Param("id")
+	tasks, err := g.workflowRelatedTasks(c, id)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "inspect workflow usage: " + err.Error()})
+		return
+	}
+	if len(tasks) > 0 {
+		if c.Query("purge_related") != "true" {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":                 fmt.Sprintf("workflow is used by %d processed document(s)", len(tasks)),
+				"related_tasks":         len(tasks),
+				"requires_confirmation": true,
+			})
+			return
+		}
+		principal, _ := tenant.From(c.Request.Context())
+		if !tenant.HasPermission(principal, "task:write") {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden: deleting related documents requires task:write"})
+			return
+		}
+		ctx, _ := g.callerContext(c)
+		failed := make([]string, 0)
+		for _, task := range tasks {
+			if _, derr := g.ingestion.DeleteTask(ctx, &pb.DeleteTaskRequest{
+				TaskId: task.GetTaskId(), KbId: task.GetKbId(),
+			}); derr != nil {
+				failed = append(failed, task.GetTaskId())
+			}
+		}
+		if len(failed) > 0 {
+			c.JSON(http.StatusBadGateway, gin.H{
+				"error": "failed to delete related documents", "failed_task_ids": failed,
+			})
+			return
+		}
+	}
 	g.proxyWorkflow(
-		c, http.MethodDelete, "/v1/workflows/definitions/"+url.PathEscape(c.Param("id")),
+		c, http.MethodDelete, "/v1/workflows/definitions/"+url.PathEscape(id),
 	)
+}
+
+// workflowRelatedTasks pages through the tenant's tasks and keeps those whose
+// metadata records this workflow as their upload pipeline.
+func (g *Gateway) workflowRelatedTasks(c *gin.Context, workflowID string) ([]*pb.TaskSummary, error) {
+	if g.ingestion == nil || strings.TrimSpace(workflowID) == "" {
+		return nil, nil
+	}
+	ctx, _ := g.callerContext(c)
+	const pageSize = 200
+	related := make([]*pb.TaskSummary, 0)
+	for offset := 0; ; offset += pageSize {
+		resp, err := g.ingestion.ListTasks(ctx, &pb.ListTasksRequest{
+			Limit: pageSize, Offset: int32(offset),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, task := range resp.GetTasks() {
+			if task.GetWorkflowId() == workflowID {
+				related = append(related, task)
+			}
+		}
+		if len(resp.GetTasks()) == 0 || offset+pageSize >= int(resp.GetTotal()) {
+			break
+		}
+	}
+	return related, nil
 }
 
 func (g *Gateway) workflowDefinitionPublish(c *gin.Context) {
 	g.proxyWorkflow(
 		c, http.MethodPost, "/v1/workflows/definitions/"+url.PathEscape(c.Param("id"))+"/publish",
+	)
+}
+
+// workflowDefinitionRun exposes the engine's published-definition run endpoint
+// so external callers can replay the same per-conversation / per-upload path.
+func (g *Gateway) workflowDefinitionRun(c *gin.Context) {
+	g.proxyWorkflow(
+		c, http.MethodPost, "/v1/workflows/definitions/"+url.PathEscape(c.Param("id"))+"/run",
 	)
 }
 

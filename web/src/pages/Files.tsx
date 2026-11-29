@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
-import { deleteFile, listTasks, reindexFile, uploadFile } from "../api/client";
+import {
+  deleteFile,
+  hasPermission,
+  listTasks,
+  listWorkflowDefinitions,
+  reindexFile,
+  uploadFile,
+} from "../api/client";
 import type { LayoutContext } from "../components/Layout";
-import type { TaskSummary, UploadResult } from "../types";
+import type { TaskSummary, UploadResult, WorkflowDefinition } from "../types";
 import {
   Button,
   Card,
@@ -39,7 +46,39 @@ export default function Files() {
   const [uploadResult, setUploadResult] = useState<UploadResult | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
+  const [workflowLabels, setWorkflowLabels] = useState<Record<string, string>>({});
+  const [workflowID, setWorkflowID] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const canPickWorkflow = canWrite && hasPermission("workflow:run");
+
+  useEffect(() => {
+    if (!canPickWorkflow) return;
+    let alive = true;
+    listWorkflowDefinitions()
+      .then((res) => {
+        if (!alive) return;
+        // Keep every definition name so tasks can still show the workflow they
+        // used after it is unpublished or deleted.
+        setWorkflowLabels(
+          Object.fromEntries(res.definitions.map((definition) => [definition.id, definition.name])),
+        );
+        setWorkflows(
+          res.definitions.filter(
+            (definition) =>
+              definition.status === "published" &&
+              definition.category === "ingest" &&
+              definition.dag.nodes.some((node) => node.type === "parse") &&
+              definition.dag.nodes.some((node) => node.type === "index"),
+          ),
+        );
+      })
+      .catch(() => alive && setWorkflows([]));
+    return () => {
+      alive = false;
+    };
+  }, [canPickWorkflow]);
 
   const refresh = useCallback(() => {
     setLoading(true);
@@ -66,7 +105,9 @@ export default function Files() {
     setUploadResult(null);
     try {
       for (const file of Array.from(files)) {
-        const result = await uploadFile(file, { source: "web-console" }, kbID);
+        const metadata: Record<string, string> = { source: "web-console" };
+        if (workflowID) metadata.workflow_id = workflowID;
+        const result = await uploadFile(file, metadata, kbID);
         setUploadResult(result);
       }
       if (page === 0) refresh();
@@ -151,6 +192,30 @@ export default function Files() {
       </div>
 
       <Card title="上传文件">
+        {canPickWorkflow && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+            <span>处理工作流</span>
+            <select
+              value={workflowID}
+              onChange={(e) => setWorkflowID(e.target.value)}
+              className="max-w-72 rounded-lg border border-white/10 bg-ink-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-accent/40"
+            >
+              <option value="">默认流水线（队列解析 / 索引）</option>
+              {workflows.map((definition) => (
+                <option key={definition.id} value={definition.id}>
+                  {definition.name} v{definition.version}
+                </option>
+              ))}
+            </select>
+            <span>
+              {workflowID
+                ? "所选工作流将接管本次上传的解析与索引"
+                : workflows.length === 0
+                  ? "暂无包含 parse/index 节点的已发布工作流"
+                  : "使用系统默认解析与索引"}
+            </span>
+          </div>
+        )}
         <div
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
@@ -220,6 +285,7 @@ export default function Files() {
                     <th className="px-3 py-2">大小</th>
                     <th className="px-3 py-2">进度</th>
                     <th className="px-3 py-2">状态</th>
+                    <th className="px-3 py-2">处理工作流</th>
                     <th className="px-3 py-2">创建时间</th>
                     <th className="px-3 py-2 text-right">操作</th>
                   </tr>
@@ -235,6 +301,15 @@ export default function Files() {
                       <td className="px-3 py-2.5 text-slate-400">{formatBytes(t.file_size)}</td>
                       <td className="px-3 py-2.5"><div className="w-28"><ProgressBar value={t.progress} /></div></td>
                       <td className="px-3 py-2.5"><StatePill state={t.status} /></td>
+                      <td className="px-3 py-2.5 text-slate-400">
+                        {t.workflow_id ? (
+                          <span title={t.workflow_id}>
+                            {workflowLabels[t.workflow_id] ?? "已删除工作流"}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">默认流水线</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-slate-500">{t.created_at?.replace("T", " ").slice(0, 16)}</td>
                       <td className="px-3 py-2.5 text-right">
                         {canWrite && (

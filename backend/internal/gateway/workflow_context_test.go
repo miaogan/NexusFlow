@@ -6,7 +6,7 @@ import (
 )
 
 func TestFormatWorkflowContextRendersChunksAndText(t *testing.T) {
-	var run boundWorkflowRun
+	var run workflowRunResponse
 	run.Definition.Name = "问答增强"
 	run.Definition.Version = 3
 	run.Run.Status = "COMPLETED"
@@ -42,7 +42,7 @@ func TestFormatWorkflowContextRendersChunksAndText(t *testing.T) {
 }
 
 func TestFormatWorkflowContextSkipsFailedNodes(t *testing.T) {
-	var run boundWorkflowRun
+	var run workflowRunResponse
 	run.Run.Results = []struct {
 		NodeID string         `json:"node_id"`
 		Output map[string]any `json:"output"`

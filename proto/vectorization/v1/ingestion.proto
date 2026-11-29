@@ -37,6 +37,9 @@ message TaskSummary {
   string created_at = 9;
   string updated_at = 10;
   string kb_id = 11;
+  // workflow_id records the upload pipeline that produced this task; empty means
+  // the default queue-based pipeline.
+  string workflow_id = 12;
 }
 
 message ListTasksRequest {

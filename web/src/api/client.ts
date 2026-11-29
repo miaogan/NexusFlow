@@ -43,8 +43,6 @@ import type {
   ValidationResult,
   WebhookDelivery,
   WebhookSubscription,
-  WorkflowBinding,
-  WorkflowBindingPurpose,
   WorkflowDefinition,
   WorkflowDefinitionInput,
   WorkflowDefinitionVersion,
@@ -387,6 +385,7 @@ export async function chatStream(
   conversationId: string | undefined,
   handlers: ChatStreamHandlers,
   kbID = getActiveKB(),
+  workflowID = "",
 ): Promise<void> {
   const send = () =>
     fetch(`${GATEWAY_BASE}/v1/chat/stream`, {
@@ -396,6 +395,7 @@ export async function chatStream(
         message,
         conversation_id: conversationId || undefined,
         kb_id: kbID,
+        workflow_id: workflowID || undefined,
       }),
     });
 
@@ -896,36 +896,6 @@ export async function listWorkflowDefinitions(): Promise<{
   return { definitions: res.definitions ?? [] };
 }
 
-export async function listWorkflowBindings(): Promise<{ bindings: WorkflowBinding[] }> {
-  const res = await request<{ bindings: WorkflowBinding[] | null }>(
-    `${GATEWAY_BASE}/v1/workflows/bindings`,
-  );
-  return { bindings: res.bindings ?? [] };
-}
-
-export async function bindWorkflow(input: {
-  kb_id: string;
-  purpose: WorkflowBindingPurpose;
-  definition_id: string;
-}): Promise<{ binding: WorkflowBinding }> {
-  return request<{ binding: WorkflowBinding }>(`${GATEWAY_BASE}/v1/workflows/bindings`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-}
-
-export async function unbindWorkflow(
-  kbID: string,
-  purpose: WorkflowBindingPurpose,
-): Promise<{ removed: boolean }> {
-  const params = new URLSearchParams({ kb_id: kbID, purpose });
-  return request<{ removed: boolean }>(
-    `${GATEWAY_BASE}/v1/workflows/bindings?${params.toString()}`,
-    { method: "DELETE" },
-  );
-}
-
 export async function createWorkflowDefinition(
   input: WorkflowDefinitionInput,
 ): Promise<{ definition: WorkflowDefinition }> {
@@ -953,12 +923,37 @@ export async function updateWorkflowDefinition(
   );
 }
 
+/**
+ * Delete a saved workflow. When documents were vectorized by it the gateway
+ * answers 409 with `related_tasks`; pass purgeRelated to delete them too.
+ */
 export async function deleteWorkflowDefinition(
   id: string,
+  purgeRelated = false,
 ): Promise<{ success: boolean; found: boolean }> {
-  return request(`${GATEWAY_BASE}/v1/workflows/definitions/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
+  const url = `${GATEWAY_BASE}/v1/workflows/definitions/${encodeURIComponent(id)}${
+    purgeRelated ? "?purge_related=true" : ""
+  }`;
+  const response = await fetch(url, { method: "DELETE", headers: new Headers(authHeaders()) });
+  if (response.status === 409) {
+    let message = "workflow is in use";
+    let relatedTasks = 0;
+    try {
+      const payload = await response.json();
+      if (payload?.error) message = String(payload.error);
+      if (typeof payload?.related_tasks === "number") relatedTasks = payload.related_tasks;
+    } catch {
+      /* keep defaults */
+    }
+    const conflict = new Error(message) as Error & {
+      requiresConfirmation?: boolean;
+      relatedTasks?: number;
+    };
+    conflict.requiresConfirmation = true;
+    conflict.relatedTasks = relatedTasks;
+    throw conflict;
+  }
+  return parse(response);
 }
 
 export async function publishWorkflowDefinition(

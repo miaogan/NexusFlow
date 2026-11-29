@@ -274,6 +274,13 @@ export default function Tasks() {
                 <p className="break-all font-mono text-[11px] text-slate-300">{selected.task_id}</p>
               </div>
 
+              <div className="rounded-lg bg-white/[0.02] p-3">
+                <p className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">处理工作流</p>
+                <p className="break-all font-mono text-[11px] text-slate-300">
+                  {selected.metadata?.workflow_id || "默认流水线"}
+                </p>
+              </div>
+
               {selected.error_msg && (
                 <div className="rounded-lg border border-rose-500/20 bg-rose-500/5 p-3 text-rose-200">
                   <p className="mb-1 text-[10px] uppercase tracking-wider text-rose-300/70">错误</p>

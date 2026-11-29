@@ -26,7 +26,12 @@ class ConversationKBError(Exception):
 
 class ConversationStore(Protocol):
     def create(
-        self, tenant_id: str, user_id: str, title: str, kb_id: str = "default"
+        self,
+        tenant_id: str,
+        user_id: str,
+        title: str,
+        kb_id: str = "default",
+        workflow_id: str = "",
     ) -> dict[str, Any]: ...
 
     def get(
@@ -56,7 +61,11 @@ class ConversationStore(Protocol):
 
 
 def _new_conversation(
-    tenant_id: str, user_id: str, title: str, kb_id: str = "default"
+    tenant_id: str,
+    user_id: str,
+    title: str,
+    kb_id: str = "default",
+    workflow_id: str = "",
 ) -> dict[str, Any]:
     ts = _now()
     return {
@@ -64,6 +73,7 @@ def _new_conversation(
         "tenant_id": tenant_id,
         "user_id": user_id,
         "kb_id": kb_id or "default",
+        "workflow_id": workflow_id or "",
         "title": title,
         "created_at": ts,
         "updated_at": ts,
@@ -91,6 +101,7 @@ def _new_message(
 def _summary(conv: dict[str, Any]) -> dict[str, Any]:
     out = {k: conv[k] for k in ("id", "title", "created_at", "updated_at")}
     out["kb_id"] = conv.get("kb_id") or "default"
+    out["workflow_id"] = conv.get("workflow_id") or ""
     out["message_count"] = conv.get("message_count") or len(conv.get("messages", []))
     return out
 
@@ -103,9 +114,14 @@ class InMemoryConversationStore:
         self._conversations: dict[str, dict[str, Any]] = {}
 
     def create(
-        self, tenant_id: str, user_id: str, title: str, kb_id: str = "default"
+        self,
+        tenant_id: str,
+        user_id: str,
+        title: str,
+        kb_id: str = "default",
+        workflow_id: str = "",
     ) -> dict[str, Any]:
-        conv = _new_conversation(tenant_id, user_id, title, kb_id)
+        conv = _new_conversation(tenant_id, user_id, title, kb_id, workflow_id)
         with self._lock:
             self._conversations[conv["id"]] = conv
         return _summary(conv)
@@ -195,6 +211,7 @@ class PostgresConversationStore:
                     tenant_id TEXT NOT NULL,
                     user_id TEXT NOT NULL,
                     kb_id TEXT NOT NULL DEFAULT 'default',
+                    workflow_id TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
                     summary TEXT NOT NULL DEFAULT '',
                     summary_count INTEGER NOT NULL DEFAULT 0,
@@ -207,6 +224,10 @@ class PostgresConversationStore:
             conn.execute(
                 "ALTER TABLE rag_conversations "
                 "ADD COLUMN IF NOT EXISTS kb_id TEXT NOT NULL DEFAULT 'default'"
+            )
+            conn.execute(
+                "ALTER TABLE rag_conversations "
+                "ADD COLUMN IF NOT EXISTS workflow_id TEXT NOT NULL DEFAULT ''"
             )
             # Add the compaction columns to databases created before summaries.
             conn.execute(
@@ -250,17 +271,23 @@ class PostgresConversationStore:
             )
 
     def create(
-        self, tenant_id: str, user_id: str, title: str, kb_id: str = "default"
+        self,
+        tenant_id: str,
+        user_id: str,
+        title: str,
+        kb_id: str = "default",
+        workflow_id: str = "",
     ) -> dict[str, Any]:
         conv_id = uuid.uuid4().hex
         with self._connect() as conn:
             row = conn.execute(
                 """
-                INSERT INTO rag_conversations (id, tenant_id, user_id, kb_id, title)
-                VALUES (%s, %s, %s, %s, %s)
-                RETURNING id, kb_id, title, created_at, updated_at
+                INSERT INTO rag_conversations
+                    (id, tenant_id, user_id, kb_id, workflow_id, title)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id, kb_id, workflow_id, title, created_at, updated_at
                 """,
-                (conv_id, tenant_id, user_id, kb_id or "default", title),
+                (conv_id, tenant_id, user_id, kb_id or "default", workflow_id or "", title),
             ).fetchone()
         return {**_row(row), "message_count": 0}
 
@@ -270,7 +297,8 @@ class PostgresConversationStore:
         with self._connect() as conn:
             conv = conn.execute(
                 """
-                SELECT id, kb_id, title, summary, summary_count, created_at, updated_at
+                SELECT id, kb_id, workflow_id, title, summary, summary_count,
+                       created_at, updated_at
                 FROM rag_conversations
                 WHERE id = %s AND tenant_id = %s AND user_id = %s
                 """,
@@ -354,7 +382,7 @@ class PostgresConversationStore:
             ).fetchone()["n"]
             rows = conn.execute(
                 f"""
-                SELECT c.id, c.kb_id, c.title, c.created_at, c.updated_at,
+                SELECT c.id, c.kb_id, c.workflow_id, c.title, c.created_at, c.updated_at,
                        (SELECT count(*) FROM rag_messages m
                         WHERE m.conversation_id = c.id) AS message_count
                 FROM rag_conversations c
@@ -373,6 +401,7 @@ def _row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
         "kb_id": row.get("kb_id") or "default",
+        "workflow_id": row.get("workflow_id") or "",
         "title": row["title"],
         "created_at": _iso(row["created_at"]),
         "updated_at": _iso(row["updated_at"]),

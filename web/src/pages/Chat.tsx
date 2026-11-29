@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useOutletContext } from "react-router-dom";
+import { useOutletContext } from "react-router-dom";
 import {
   chatStream,
   getConversation,
   hasPermission,
   listConversations,
-  listWorkflowBindings,
+  listWorkflowDefinitions,
   submitFeedback,
 } from "../api/client";
 import type { LayoutContext } from "../components/Layout";
@@ -14,7 +14,7 @@ import type {
   Citation,
   ConversationSummary,
   IntentInfo,
-  WorkflowBinding,
+  WorkflowDefinition,
 } from "../types";
 import MediaGallery, { parseImageUrls } from "../components/MediaGallery";
 import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
@@ -85,7 +85,9 @@ function StageChip({
 export default function Chat() {
   const { kbID } = useOutletContext<LayoutContext>();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [chatBinding, setChatBinding] = useState<WorkflowBinding | null>(null);
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
+  const [workflowID, setWorkflowID] = useState("");
+  const [workflowLocked, setWorkflowLocked] = useState(false);
   const [convTotal, setConvTotal] = useState(0);
   const [convLoading, setConvLoading] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -136,25 +138,25 @@ export default function Chat() {
     void refreshConversations();
   }, [refreshConversations]);
 
-  // Surface the bound chat workflow so users know a pre-step runs per turn.
+  // Published workflows users can pick for a conversation.
   useEffect(() => {
-    if (!hasPermission("workflow:run")) {
-      setChatBinding(null);
-      return;
-    }
+    if (!hasPermission("workflow:run")) return;
     let alive = true;
-    listWorkflowBindings()
+    listWorkflowDefinitions()
       .then((res) => {
-        if (!alive) return;
-        setChatBinding(
-          res.bindings.find((binding) => binding.purpose === "chat" && binding.kb_id === kbID) ?? null,
-        );
+        if (alive) {
+          setWorkflows(
+            res.definitions.filter(
+              (item) => item.status === "published" && item.category === "chat",
+            ),
+          );
+        }
       })
-      .catch(() => alive && setChatBinding(null));
+      .catch(() => alive && setWorkflows([]));
     return () => {
       alive = false;
     };
-  }, [kbID]);
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
@@ -171,6 +173,8 @@ export default function Chat() {
   useEffect(() => {
     setActiveId(null);
     setMessages([]);
+    setWorkflowID("");
+    setWorkflowLocked(false);
     setCorrectingId(null);
     setCorrection("");
     setError(null);
@@ -264,6 +268,8 @@ export default function Chat() {
         return prev.role === "user" ? { ...m, query: prev.content } : m;
       });
       setMessages(enriched);
+      setWorkflowID(detail.conversation.workflow_id ?? "");
+      setWorkflowLocked(true);
     } catch (e) {
       setMessages([]);
       setError(e instanceof Error ? e.message : String(e));
@@ -275,6 +281,8 @@ export default function Chat() {
   const newChat = () => {
     setActiveId(null);
     setMessages([]);
+    setWorkflowID("");
+    setWorkflowLocked(false);
     setCorrectingId(null);
     setCorrection("");
     setError(null);
@@ -350,9 +358,10 @@ export default function Chat() {
           );
           setStageMessageId(res.message_id);
           setPhase("done");
+          setWorkflowLocked(true);
           void refreshConversations();
         },
-      }, kbID);
+      }, kbID, workflowID);
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.id !== streamId));
       setInput(text);
@@ -392,25 +401,6 @@ export default function Chat() {
         title="智能问答"
         description="多轮 RAG 问答：过程节点、检索知识、正文引用与一键跳转"
       />
-
-      {chatBinding && (
-        <div
-          className={`panel mb-3 flex flex-wrap items-center gap-2 p-2.5 text-[11px] ${
-            chatBinding.definition_status === "published" ? "text-sky-300" : "text-amber-300"
-          }`}
-        >
-          <span>
-            已绑定问答工作流「{chatBinding.definition_name ?? chatBinding.definition_id}」
-            {chatBinding.definition_version ? ` v${chatBinding.definition_version}` : ""}
-            {chatBinding.definition_status === "published"
-              ? "：每次提问会先执行并注入上下文。"
-              : "：当前未发布，暂不生效。"}
-          </span>
-          <Link to="/workflow" className="ml-auto text-accent hover:underline">
-            管理绑定
-          </Link>
-        </div>
-      )}
 
       <div className="flex min-h-0 flex-1 gap-4">
         <aside className="panel flex w-60 shrink-0 flex-col p-3">
@@ -657,7 +647,35 @@ export default function Chat() {
 
           {error && <div className="px-4 pb-2 text-xs text-rose-300">请求失败：{error}</div>}
 
-          <div className="flex items-end gap-2 border-t border-white/5 p-3">
+          {(workflows.length > 0 || workflowID) && (
+            <div className="border-t border-white/5 px-3 pt-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                <span>会话工作流</span>
+                <select
+                  value={workflowID}
+                  onChange={(e) => setWorkflowID(e.target.value)}
+                  disabled={workflowLocked || sending}
+                  className="max-w-64 rounded-lg border border-white/10 bg-ink-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-accent/40 disabled:opacity-60"
+                >
+                  <option value="">不使用（默认 RAG）</option>
+                  {workflows.map((definition) => (
+                    <option key={definition.id} value={definition.id}>
+                      {definition.name} v{definition.version}
+                    </option>
+                  ))}
+                  {workflowID && !workflows.some((item) => item.id === workflowID) && (
+                    <option value={workflowID}>已选工作流（不可用或未发布）</option>
+                  )}
+                </select>
+                <span>
+                  {workflowLocked
+                    ? "已固定到本会话；新建对话可更换"
+                    : "发送后固定到本会话"}
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="flex items-end gap-2 px-3 pb-3 pt-2">
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}

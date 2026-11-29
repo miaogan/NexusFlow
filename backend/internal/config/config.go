@@ -20,11 +20,16 @@ type Config struct {
 	// ConnectorTarget is the ingestion connector API base URL used by the gateway.
 	ConnectorTarget    string
 	ProcessingGRPCAddr string
-	SandboxGRPCAddr    string
-	QueryGRPCAddr      string
-	AuthGRPCAddr       string
-	UserGRPCAddr       string
-	WorkflowHTTPAddr   string
+	// ProcessingHTTPAddr serves workflow-driven parse/index endpoints.
+	ProcessingHTTPAddr string
+	// ProcessingTarget is the processing-worker pipeline API used by the
+	// workflow engine's parse/index nodes.
+	ProcessingTarget string
+	SandboxGRPCAddr  string
+	QueryGRPCAddr    string
+	AuthGRPCAddr     string
+	UserGRPCAddr     string
+	WorkflowHTTPAddr string
 	// WorkflowTarget is the workflow engine base URL used by the gateway proxy.
 	WorkflowTarget string
 	// WorkflowServiceToken authenticates gateway/agent calls to the engine.
@@ -199,6 +204,8 @@ func Load() Config {
 		IngestionHTTPAddr:      env("INGESTION_HTTP_ADDR", ":9098"),
 		ConnectorTarget:        env("CONNECTOR_TARGET", ""),
 		ProcessingGRPCAddr:     env("PROCESSING_GRPC_ADDR", ":9092"),
+		ProcessingHTTPAddr:     env("PROCESSING_HTTP_ADDR", ""),
+		ProcessingTarget:       env("PROCESSING_TARGET", ""),
 		SandboxGRPCAddr:        env("SANDBOX_GRPC_ADDR", ":9093"),
 		QueryGRPCAddr:          env("QUERY_GRPC_ADDR", ":9094"),
 		AuthGRPCAddr:           env("AUTH_GRPC_ADDR", ":9096"),

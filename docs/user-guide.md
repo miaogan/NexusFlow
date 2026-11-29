@@ -108,8 +108,10 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 - “文件管理”支持上传 PDF、Word、Markdown、文本等格式。上传后任务进入“任务中心”，状态为 `PENDING → PARSING → INDEXING → COMPLETED`。
 - 完成解析后，任务详情可以读取 MinerU 生成的布局 JSON（`layout.json`）与抽取图片；这些产物通过 `/v1/media` 受控读取。
 - “重建索引”使用已保存的 Markdown 重新切块与向量化，不需要重新解析原文件。
-- 若知识库绑定了向量化用途的工作流，索引完成（含重建索引）后会自动异步触发一次工作流。
+- 上传前可在「处理工作流」中选择一条**分类为 `ingest`**、已发布且包含 `parse`/`index` 节点的工作流，由它接管本次文件的解析与索引；不选则使用默认流水线。
+- 文件列表的「处理工作流」列会记录每个任务实际使用的流水线；未使用工作流的任务显示“默认流水线”。
 - “删除”会级联清理对象存储、Markdown/布局产物、向量与 LightRAG 文档状态。
+- 删除工作流时，如果已有文档由它向量化，系统会返回关联任务数量并询问是否同时删除这些文件及其向量/索引数据；确认后执行级联清理，取消则保留数据且不删除工作流。
 
 权限：平台 `viewer` 可以查看和检索；上传/删除需要 `editor` 或对应知识库的 `kb:editor` / `kb:admin`。
 
@@ -124,7 +126,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 
 - 支持多轮对话，回答附带引用角标，可跳转查看原片段。
 - 左侧历史会话按当前知识库过滤，超过一页时可“加载更多”。
-- 若当前知识库绑定了问答工作流，每次提问会先执行该工作流并把召回/处理结果注入上下文（页面顶部会提示绑定状态）。
+- 输入框上方可为当前会话选择一条**分类为 `chat`** 的已发布工作流；发送后固定，新建对话可更换。执行结果会注入上下文，会话历史会保存该选择。选择其他分类的工作流会被拒绝。
 - 若配置了纠错历史，相似问题会参考人工修正后的答案。
 - 回答不满意时可在消息上提交评分或“纠正答案”，纠正内容会进入纠错池。
 - 开启 `RAG_PII_ENABLED=true` 后，邮箱、手机号等会在提示词与上下文中脱敏，审计中记录 `pii.mask`。
@@ -136,7 +138,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 | 类型 | 说明 | 关键配置 |
 | --- | --- | --- |
 | `noop` / `set` | 占位与变量赋值 | `set`: `key`、`value` |
-| `ingest` / `parse` / `index` | 声明式阶段（真实流水线由文件上传触发，节点不直接执行） | 无 |
+| `ingest` / `parse` / `index` | 文件上传选择该工作流时由引擎调用 processing-worker 执行；手动试运行且无 `task_id` 时保持声明式 | 无 |
 | `query` | 真实检索：调用 query-service 做多路召回 | `query` 或 `query_from`、`kb_id`、`top_k`、`final_top_n`、`rerank_model` |
 | `sandbox` | 真实执行：调用 OpenSandbox 运行代码 | `code`、`runtime`、`timeout_seconds`、`packages`、`input` |
 | `condition` | 条件分支 | `field`、`equals`/`contains`/`in`、`then`、`else` |
@@ -147,32 +149,26 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 
 画布节点库会按引擎实际注册的类型动态显示；选中节点后可在右侧「节点详情」中编辑 JSON 配置，`query` 与 `sandbox` 会真实调用后端服务。右侧「运行历史」可点击任一次运行展开节点结果、耗时、错误与输出摘要。
 
-#### 应用到问答与向量化
+#### 在问答与向量化中使用
 
-发布后的工作流可以在「应用」弹窗中绑定到知识库，每个知识库每个用途最多绑定一条工作流：
+工作流的选择发生在**使用层**，不需要在创建时绑定知识库：
 
-| 用途 | 触发时机 | 运行时输入 |
-| --- | --- | --- |
-| 问答（`chat`） | 每次问答请求（`/v1/chat`、`/chat/stream` 与 OpenAI 兼容端点）先执行一次 | `query`、`kb_id` |
-| 向量化（`ingest`） | 文件索引完成或重建索引完成后异步触发 | `task_id`、`kb_id`、`file_name`、`chunks` |
+| 场景 | 选择位置 | 允许的工作流 | 生效范围 | 运行时输入 |
+| --- | --- | --- | --- | --- |
+| 问答 | 智能问答输入框上方的「会话工作流」 | 已发布、分类为 `chat` | 固定到当前会话，新建对话可更换 | `query`、`kb_id` |
+| 向量化 | 文件管理上传区的「处理工作流」 | 已发布、分类为 `ingest`，且含 `parse`/`index` | 仅本次上传的文件 | `task_id`、`kb_id`、`file_name`、`file_type` |
 
-- `query` 节点优先使用运行时输入（当前问题 / 当前知识库），因此同一工作流可以复用到多个知识库；`config.query` 仅作为没有输入时的示例。
-- 问答工作流的输出会被注入到 RAG 的 system prompt：`query` 节点的 `chunks` 会逐条带上 `chunk_id` 与文件名，`context` / `answer` / `summary` / `text` 字段也会一并注入；回答中的 `[n]` 引用角标仍来自常规检索。单个工作流超过 8 秒、执行失败或没有绑定时会自动跳过，不影响问答本身。
-- 问答题绑定不允许包含 `human_approval` 节点，避免对话被静默挂起。
-- 绑定只要求工作流处于已发布状态；转为草稿后绑定保留但暂停生效，重新发布即恢复；删除工作流会同时清理其绑定。
-- 每次问答/索引触发都会生成一条工作流运行记录，可在「运行历史」中查看，便于排查注入内容。
+**问答**：选择工作流后，每次提问会先执行该工作流，把 `query` 节点的 `chunks`、SubAgent 节点的 `data` 以及 `context/answer/summary/text` 注入 RAG 的 system prompt。`query` 节点优先使用本次问题与知识库；单个工作流超过 8 秒或执行失败会自动跳过，不影响问答本身。回答中的 `[n]` 引用角标仍来自常规检索。会话记录会保存所选 `workflow_id`，重新打开历史会话时自动恢复；当前不支持包含 `human_approval` 的问答工作流。
 
-对应 API：
+**向量化**：上传前选择的工作流必须已发布，且同时包含 `parse` 与 `index` 节点。选择后该系统跳过默认队列流水线，由工作流引擎依次调用 processing-worker 的解析与索引接口：
 
-```bash
-# 列出、创建/替换、解除绑定
-curl -s $GATEWAY/v1/workflows/bindings -H "Authorization: Bearer $TOKEN"
-curl -s -X PUT $GATEWAY/v1/workflows/bindings -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"kb_id":"<kb_id>","purpose":"chat","definition_id":"<workflow_id>"}'
-curl -s -X DELETE "$GATEWAY/v1/workflows/bindings?kb_id=<kb_id>&purpose=chat" \
-  -H "Authorization: Bearer $TOKEN"
-```
+- `ingest` 节点：校验任务并返回文件元数据；
+- `parse` 节点：执行 MinerU 解析与产物落盘，任务进入 `PARSED`；
+- `index` 节点：读取已持久化的 Markdown 切块、向量化并推进到 `COMPLETED`；
+- 解析/索引失败会把任务置为 `FAILED`；未选择工作流时仍走默认上传流水线。
+- `ingest/parse/index` 在**手动试运行且没有 `task_id`** 时保持声明式，仅用于编排示意。
+
+SubAgent 数据节点：在画布中添加「SubAgent 调用」节点，右侧面板可选择已注册的 SubAgent 与 capability，快速填入 `agent/capability/input` 配置；输入默认使用 `${query}`，返回的 `data` 会写入运行输出，并可用于下游节点或问答上下文。
 
 示例文件（请求体可直接用于 `/v1/workflows/run`）：
 

@@ -106,6 +106,8 @@ data:
   AGENT_HUB_MCP_SESSION_TTL_SECONDS: "86400"
   # Workflow engine proxy + DAG -> Agent Hub node.
   WORKFLOW_TARGET: "http://workflow-engine:8081"
+  # Workflow-driven parse/index nodes call the processing pipeline API.
+  PROCESSING_TARGET: "http://processing-worker:9099"
   WORKFLOW_AGENT_NODE: "false"
   AGENT_HUB_URL: "http://rag-agent:8001"
   AGENT_HUB_TIMEOUT: "30s"
@@ -470,6 +472,8 @@ spec:
           env:
             - name: PROCESSING_GRPC_ADDR
               value: ":9092"
+            - name: PROCESSING_HTTP_ADDR
+              value: ":9099"
             - name: MINERU_TARGET
               value: "http://mineru.nexusflow.svc:8080"
           volumeMounts:

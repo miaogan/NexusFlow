@@ -75,6 +75,8 @@ export interface TaskSummary {
   content_hash?: string;
   error_msg?: string;
   kb_id?: string;
+  /** Upload workflow that processed this task; empty means the default pipeline. */
+  workflow_id?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -207,6 +209,7 @@ export interface ChatResponse {
 export interface ConversationSummary {
   id: string;
   kb_id?: string;
+  workflow_id?: string;
   title: string;
   message_count: number;
   created_at: string;
@@ -584,21 +587,6 @@ export interface WorkflowDefinitionVersion {
   layout?: Record<string, WorkflowLayoutPoint>;
   created_by?: string;
   published_at: string;
-}
-
-/** Runtime hooks a published workflow can be bound to per knowledge base. */
-export type WorkflowBindingPurpose = "chat" | "ingest";
-
-export interface WorkflowBinding {
-  tenant_id: string;
-  kb_id: string;
-  purpose: WorkflowBindingPurpose;
-  definition_id: string;
-  updated_by?: string;
-  updated_at: string;
-  definition_name?: string;
-  definition_status?: string;
-  definition_version?: number;
 }
 
 export interface WorkflowDefinitionInput {

@@ -6,7 +6,6 @@ Creates (idempotently):
   * an API key for the OpenAI-compatible endpoint (plaintext printed once)
   * a sample hybrid search and a sample chat turn to prove the stack works
   * a default-KB document, a reference KB, workflow definitions/versions/runs,
-    chat/ingest bindings for the demo KB,
     a sandbox SubAgent, webhooks + a test delivery, extra API keys, a data
     connector, demo feedback/corrections, and demo approvals/audit events
     (disable with --skip-platform)
@@ -512,23 +511,6 @@ def seed_workflows(token: str, kb_id: str) -> dict[str, dict]:
     return out
 
 
-def seed_workflow_bindings(token: str, kb_id: str, definitions: dict[str, dict]) -> None:
-    """Binds the demo chat/vector workflows to the demo knowledge base."""
-    for key, purpose, label in (("chat", "chat", "问答"), ("vector", "ingest", "向量化")):
-        definition = definitions.get(key) or {}
-        definition_id = str(definition.get("id") or "")
-        if not definition_id:
-            continue
-        status, body = request(
-            "PUT", GATEWAY + "/v1/workflows/bindings", token=token,
-            payload={"kb_id": kb_id, "purpose": purpose, "definition_id": definition_id},
-        )
-        if status == 200:
-            print(f"[platform] bound {definition.get('name')} to {label} · {kb_id}")
-        else:
-            print(f"[platform] binding {purpose} skipped ({status}): {body}")
-
-
 def seed_workflow_runs(token: str, definitions: dict[str, dict]) -> None:
     expectations = {"chat": 200, "approval": 202, "failure": 422}
     for key, expected in expectations.items():
@@ -849,7 +831,6 @@ def seed_platform(token: str, kb_id: str) -> None:
     ensure_default_doc(token)
     ensure_reference_kb(token, kb_id)
     definitions = seed_workflows(token, kb_id)
-    seed_workflow_bindings(token, kb_id, definitions)
     seed_workflow_runs(token, definitions)
     seed_subagent(token)
     seed_webhooks(token)

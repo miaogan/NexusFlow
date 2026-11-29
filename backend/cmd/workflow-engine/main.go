@@ -30,11 +30,17 @@ func main() {
 	registry := workflow.NewRegistry()
 	registry.Register(workflow.NoopNode{})
 	registry.Register(workflow.SetNode{})
-	// Ingest/parse/index are asynchronous stages owned by the upload pipeline;
-	// the DAG nodes are declarative markers. Query and sandbox execute for real
-	// through their services.
-	for _, stage := range []string{"ingest", "parse", "index"} {
-		registry.Register(workflow.StageNode{Name: stage})
+	// Ingest/parse/index execute through the processing-worker HTTP pipeline
+	// when PROCESSING_TARGET is set; otherwise they stay declarative markers.
+	if cfg.ProcessingTarget != "" {
+		pipeline := workflow.NewPipelineClient(cfg.ProcessingTarget, cfg.WorkflowServiceToken, 15*time.Minute)
+		for _, stage := range []string{"ingest", "parse", "index"} {
+			registry.Register(workflow.NewPipelineNode(stage, pipeline))
+		}
+	} else {
+		for _, stage := range []string{"ingest", "parse", "index"} {
+			registry.Register(workflow.StageNode{Name: stage})
+		}
 	}
 	if conn, err := grpc.NewClient(
 		cfg.QueryTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -78,7 +84,6 @@ func main() {
 			workflow.WithServiceToken(cfg.WorkflowServiceToken),
 			workflow.WithRunStore(runStore),
 			workflow.WithDefinitionStore(workflow.DefinitionStoreFor(runStore)),
-			workflow.WithBindingStore(workflow.BindingStoreFor(runStore)),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

@@ -130,8 +130,15 @@ func (g *Gateway) openAIChat(c *gin.Context) {
 	if !requireKBRole(c, role, identity.KBRoleViewer) {
 		return
 	}
-	if text := g.chatWorkflowContext(c, resolvedKB, message); text != "" {
-		systemPrompt = mergeSystemPrompt(systemPrompt, text)
+	if workflowID := strings.TrimSpace(req.Metadata["workflow_id"]); workflowID != "" {
+		text, err := g.chatWorkflowContext(c, workflowID, resolvedKB, message)
+		if err != nil {
+			writeWorkflowSelectionError(c, err)
+			return
+		}
+		if text != "" {
+			systemPrompt = mergeSystemPrompt(systemPrompt, text)
+		}
 	}
 
 	payload := ragChatRequest{

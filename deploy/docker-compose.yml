@@ -246,6 +246,9 @@ services:
     environment:
       <<: *app-env
       PROCESSING_GRPC_ADDR: ":9092"
+      # Workflow-driven parse/index endpoints (authenticated with the shared token).
+      PROCESSING_HTTP_ADDR: ":9099"
+      WORKFLOW_SERVICE_TOKEN: ${WORKFLOW_SERVICE_TOKEN:-}
       MINERU_TARGET: ${MINERU_TARGET:-}
       MINERU_API_KEY: ${MINERU_API_KEY:-}
       MINERU_TIER: ${MINERU_TIER:-standard}
@@ -255,9 +258,6 @@ services:
       # Publish task/index events to the gateway webhook ingest endpoint.
       GATEWAY_URL: "http://gateway:8080"
       WEBHOOK_EVENTS_TOKEN: ${WEBHOOK_EVENTS_TOKEN:-}
-      # Trigger the knowledge base's bound ingest workflow after indexing.
-      WORKFLOW_TARGET: "http://workflow-engine:8081"
-      WORKFLOW_SERVICE_TOKEN: ${WORKFLOW_SERVICE_TOKEN:-}
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/healthz"]
@@ -335,6 +335,8 @@ services:
       # Real execution for the query/sandbox DAG nodes.
       QUERY_TARGET: "query-service:9094"
       SANDBOX_TARGET: "sandbox-execution:9093"
+      # Workflow-driven parse/index nodes call the processing-worker HTTP API.
+      PROCESSING_TARGET: "http://processing-worker:9099"
       # Suspended runs and approval tickets persist across restarts and are
       # shared by every replica.
       WORKFLOW_RUN_STORE_DRIVER: ${WORKFLOW_RUN_STORE_DRIVER:-postgres}

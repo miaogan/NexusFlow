@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import type { PipelineNode, SearchResponse, ValidationResult, WorkflowRunState } from "../types";
+import { hasPermission, listSubAgents } from "../api/client";
+import type {
+  PipelineNode,
+  SearchResponse,
+  SubAgentRecord,
+  ValidationResult,
+  WorkflowRunState,
+} from "../types";
 import { Spinner, StatePill } from "./ui";
 
 const CONFIG_SAMPLES: Record<string, Record<string, unknown>> = {
@@ -18,7 +25,7 @@ const CONFIG_SAMPLES: Record<string, Record<string, unknown>> = {
     sub_dag: { name: "sub", nodes: [{ id: "noop", type: "noop" }], edges: [] },
   },
   human_approval: { prompt: "请确认发布" },
-  agent: { capability: "intent.classify", input: { message: "hello" } },
+  agent: { agent: "intent.agent", capability: "intent.classify", input: { message: "${query}" } },
   nl2sql: { sql: "SELECT 1" },
   noop: {},
 };
@@ -30,7 +37,7 @@ const CONFIG_HINTS: Record<string, string> = {
   condition: "field、equals/contains/in、then、else",
   loop: "items、max_concurrency、sub_dag",
   human_approval: "prompt；需 HITL 开启",
-  agent: "agent 或 capability、input；需 Agent 节点开启",
+  agent: "agent、capability、input；返回的 data 可被下游与问答使用",
   nl2sql: "sql 或 sql_from",
 };
 
@@ -87,6 +94,33 @@ export default function Inspector({
   const [query, setQuery] = useState("三路召回与重排如何工作？");
   const [configText, setConfigText] = useState("");
   const [configError, setConfigError] = useState<string | null>(null);
+  const [agents, setAgents] = useState<SubAgentRecord[]>([]);
+  const [agentName, setAgentName] = useState("");
+  const [agentCapability, setAgentCapability] = useState("");
+
+  useEffect(() => {
+    if (!hasPermission("user:read")) return;
+    let alive = true;
+    listSubAgents()
+      .then((res) => {
+        if (alive) setAgents((res.agents ?? []).filter((agent) => agent.kind !== "local"));
+      })
+      .catch(() => alive && setAgents([]));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const chosenAgent = agents.find((agent) => agent.name === agentName);
+  const fillAgentConfig = () => {
+    const payload = {
+      agent: agentName,
+      capability: agentCapability,
+      input: { message: "${query}" },
+    };
+    setConfigText(JSON.stringify(payload, null, 2));
+    setConfigError(null);
+  };
 
   useEffect(() => {
     if (!selected) {
@@ -241,6 +275,54 @@ export default function Inspector({
                   <dd className="font-mono text-slate-400">{selected.data.type}</dd>
                 </div>
               </dl>
+
+              {selected.data.type === "agent" && (
+                <div className="space-y-1.5 rounded-lg border border-white/5 bg-ink-950/40 p-2">
+                  <p className="text-[10px] uppercase tracking-wider text-slate-500">SubAgent 数据节点</p>
+                  <select
+                    value={agentName}
+                    onChange={(event) => {
+                      const name = event.target.value;
+                      setAgentName(name);
+                      const agent = agents.find((item) => item.name === name);
+                      setAgentCapability(agent?.capabilities[0] ?? "");
+                    }}
+                    disabled={readOnly}
+                    className="w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+                  >
+                    <option value="">选择 SubAgent…</option>
+                    {agents.map((agent) => (
+                      <option key={agent.name} value={agent.name}>
+                        {agent.name}（{agent.kind}）
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={agentCapability}
+                    onChange={(event) => setAgentCapability(event.target.value)}
+                    disabled={readOnly || !chosenAgent}
+                    className="w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none disabled:opacity-50"
+                  >
+                    <option value="">选择 capability…</option>
+                    {(chosenAgent?.capabilities ?? []).map((capability) => (
+                      <option key={capability} value={capability}>
+                        {capability}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={fillAgentConfig}
+                    disabled={readOnly || !agentName || !agentCapability}
+                    className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10px] text-accent transition hover:bg-accent/15 disabled:opacity-40"
+                  >
+                    填入 SubAgent 配置
+                  </button>
+                  <p className="text-[9px] leading-relaxed text-slate-600">
+                    默认以 {"${query}"} 作为输入；返回的 data 会写入运行输出，并可在问答上下文中使用。
+                  </p>
+                </div>
+              )}
 
               <div className="border-t border-white/5 pt-2">
                 <div className="mb-1 flex items-center justify-between">

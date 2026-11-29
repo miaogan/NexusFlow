@@ -11,6 +11,9 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
     kb_id: str | None = None
+    # Workflow fixed for the conversation; the Go gateway executes it before
+    # calling the RAG service. Stored so history can restore the selection.
+    workflow_id: str | None = Field(default=None, max_length=64)
     filters: dict[str, str] | None = None
     # Approved high-risk tool call to replay after /v1/approvals/{id}/decide.
     approval_id: str | None = Field(default=None, max_length=64)
@@ -51,6 +54,7 @@ class ChatResponse(BaseModel):
 class ConversationSummary(BaseModel):
     id: str
     kb_id: str = "default"
+    workflow_id: str = ""
     title: str
     message_count: int
     created_at: str

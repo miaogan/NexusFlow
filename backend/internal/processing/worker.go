@@ -100,17 +100,58 @@ func (w *Worker) Handle(ctx context.Context, msg queue.Message) error {
 		w.logger.Error("bad upload event", "error", err)
 		return err
 	}
-	task, ok, err := w.machine.Get(ctx, evt.TaskID)
+	markdown, outcome, err := w.ParseTask(ctx, evt.TaskID)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("unknown task %s", evt.TaskID)
-	}
-	if task.State == state.Parsed || task.State == state.Completed {
-		return nil // idempotent redelivery
+	if outcome != parseDone {
+		return nil
 	}
 
+	// Publish before flipping state: if publishing fails we return an error and
+	// the message is redelivered. The reverse order would mark the task PARSED
+	// and then drop the event on redelivery.
+	parsed, _ := json.Marshal(parsedEvent{TaskID: evt.TaskID, TenantID: evt.TenantID, Markdown: markdown})
+	if err := w.pub.Publish(ctx, queue.Message{
+		Topic:   w.topicParsed,
+		Key:     evt.TaskID,
+		Payload: parsed,
+		Headers: map[string]string{"tenant_id": evt.TenantID},
+	}); err != nil {
+		return fmt.Errorf("publish parsed event: %w", err)
+	}
+	if _, err := w.machine.Transition(ctx, evt.TaskID, state.Parsed, ""); err != nil {
+		return fmt.Errorf("transition to PARSED: %w", err)
+	}
+	w.logger.Info("parse completed", "task_id", evt.TaskID, "markdown_bytes", len(markdown))
+	return nil
+}
+
+type parseOutcome string
+
+const (
+	parseSkipped parseOutcome = "skipped"
+	parseDone    parseOutcome = "done"
+	parseFailed  parseOutcome = "failed"
+)
+
+// ParseTask runs MinerU and persists artifacts without publishing the parsed
+// event or flipping the task to PARSED. The queue handler and workflow-driven
+// pipeline endpoints decide which stage owns those transitions.
+func (w *Worker) ParseTask(ctx context.Context, taskID string) (string, parseOutcome, error) {
+	task, ok, err := w.machine.Get(ctx, taskID)
+	if err != nil {
+		return "", parseSkipped, err
+	}
+	if !ok {
+		return "", parseSkipped, fmt.Errorf("unknown task %s", taskID)
+	}
+	if task.State == state.Parsed || task.State == state.Completed {
+		return "", parseSkipped, nil
+	}
+	if task.State == state.Failed {
+		return "", parseFailed, nil
+	}
 	if task.State == state.Pending {
 		if _, err := w.machine.Transition(ctx, task.ID, state.Fetched, ""); err != nil {
 			w.logger.Warn("transition to FETCHED failed", "task_id", task.ID, "error", err)
@@ -124,7 +165,7 @@ func (w *Worker) Handle(ctx context.Context, msg queue.Message) error {
 	var doc mineru.Document
 	var parseErr error
 	for attempt := 1; attempt <= w.maxAttempts; attempt++ {
-		doc, parseErr = mineru.ParseDocument(ctx, w.client, evt.TaskID, evt.FileURL, evt.FileType, w.pollInterval, w.maxPolls)
+		doc, parseErr = mineru.ParseDocument(ctx, w.client, task.ID, taskFileURL(task), task.Metadata["file_type"], w.pollInterval, w.maxPolls)
 		if parseErr == nil {
 			break
 		}
@@ -134,7 +175,7 @@ func (w *Worker) Handle(ctx context.Context, msg queue.Message) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", parseFailed, ctx.Err()
 		case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
 		}
 	}
@@ -161,7 +202,7 @@ func (w *Worker) Handle(ctx context.Context, msg queue.Message) error {
 			"error":     parseErr.Error(),
 		})
 		w.logger.Error("task moved to DLQ", "task_id", task.ID, "error", parseErr)
-		return nil
+		return "", parseFailed, nil
 	}
 
 	// Persist extracted images first, then point Markdown links at the media
@@ -198,26 +239,13 @@ func (w *Worker) Handle(ctx context.Context, msg queue.Message) error {
 			}
 		}
 	}
+	return markdown, parseDone, nil
+}
 
-	// Publish before flipping state: if publishing fails we return an error and
-	// the message is redelivered. The reverse order would mark the task PARSED
-	// and then drop the event on redelivery (the state==PARSED short-circuit).
-	parsed, _ := json.Marshal(parsedEvent{TaskID: task.ID, TenantID: task.TenantID, Markdown: markdown})
-	if err := w.pub.Publish(ctx, queue.Message{
-		Topic:   w.topicParsed,
-		Key:     task.ID,
-		Payload: parsed,
-		Headers: map[string]string{"tenant_id": task.TenantID},
-	}); err != nil {
-		return fmt.Errorf("publish parsed event: %w", err)
-	}
-
-	if _, err := w.machine.Transition(ctx, task.ID, state.Parsed, ""); err != nil {
-		return fmt.Errorf("transition to PARSED: %w", err)
-	}
-
-	w.logger.Info("parse completed", "task_id", task.ID, "markdown_bytes", len(markdown))
-	return nil
+// taskFileURL resolves the object URL MinerU should fetch. Ingestion persists
+// it in metadata so both the queue and workflow pipelines share one source.
+func taskFileURL(task state.Task) string {
+	return task.Metadata["file_url"]
 }
 
 // emit publishes a task lifecycle event without blocking the pipeline.
