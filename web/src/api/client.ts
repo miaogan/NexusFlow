@@ -367,11 +367,21 @@ export async function chat(
   });
 }
 
+export interface ChatToolEvent {
+  tool: string;
+  args?: Record<string, unknown>;
+  ok?: boolean;
+  result?: unknown;
+}
+
 export interface ChatStreamHandlers {
   onStage?: (stage: string, status: string, count?: number) => void;
   onIntent?: (intent: IntentInfo) => void;
   onSources?: (citations: Citation[]) => void;
   onToken?: (text: string) => void;
+  onToolCall?: (event: ChatToolEvent) => void;
+  onToolResult?: (event: ChatToolEvent) => void;
+  onApproval?: (tool: string, approvalId: string) => void;
   onDone?: (res: ChatResponse) => void;
   onError?: (message: string) => void;
 }
@@ -455,6 +465,25 @@ export async function chatStream(
               break;
             case "token":
               handlers.onToken?.(String(event.content ?? ""));
+              break;
+            case "tool_call":
+              handlers.onToolCall?.({
+                tool: String(event.tool ?? ""),
+                args: (event.args as Record<string, unknown>) ?? undefined,
+              });
+              break;
+            case "tool_result":
+              handlers.onToolResult?.({
+                tool: String(event.tool ?? ""),
+                ok: Boolean(event.ok),
+                result: event.result,
+              });
+              break;
+            case "approval_required":
+              handlers.onApproval?.(
+                String(event.tool ?? ""),
+                String(event.approval_id ?? ""),
+              );
               break;
             case "done":
               handlers.onDone?.(event as unknown as ChatResponse);

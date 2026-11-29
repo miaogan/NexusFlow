@@ -197,6 +197,12 @@ export interface IntentInfo {
   source?: string;
 }
 
+export interface ChatUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
 export interface ChatResponse {
   conversation_id: string;
   message_id: string;
@@ -204,6 +210,7 @@ export interface ChatResponse {
   citations: Citation[];
   trace_id?: string;
   created_at: string;
+  usage?: ChatUsage;
 }
 
 export interface ConversationSummary {
