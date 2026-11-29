@@ -17,6 +17,7 @@ import (
 	"github.com/nexusflow/nexusflow/backend/internal/state"
 	"github.com/nexusflow/nexusflow/backend/internal/store"
 	"github.com/nexusflow/nexusflow/backend/internal/webhook"
+	"github.com/nexusflow/nexusflow/backend/internal/workflowclient"
 	pb "github.com/nexusflow/nexusflow/backend/pb/vectorization/v1"
 	"google.golang.org/grpc"
 )
@@ -91,6 +92,31 @@ func main() {
 		idxOpts := []indexing.Option{}
 		if publisher != nil {
 			idxOpts = append(idxOpts, indexing.WithEventPublisher(publisher))
+		}
+		// Bound ingest workflows react to freshly indexed content.
+		if wfClient := workflowclient.New(cfg.WorkflowTarget, cfg.WorkflowServiceToken); wfClient != nil {
+			idxOpts = append(idxOpts, indexing.WithAfterIndex(
+				func(ctx context.Context, input indexing.AfterIndexInput) {
+					runID, bound, err := wfClient.RunBound(
+						ctx, input.TenantID, "processing-worker", input.KBID, "ingest",
+						map[string]any{
+							"task_id":   input.TaskID,
+							"kb_id":     input.KBID,
+							"file_name": input.FileName,
+							"chunks":    input.Chunks,
+						},
+					)
+					if err != nil {
+						logger.Warn("ingest workflow trigger failed",
+							"task_id", input.TaskID, "kb_id", input.KBID, "error", err)
+						return
+					}
+					if bound {
+						logger.Info("ingest workflow triggered",
+							"task_id", input.TaskID, "kb_id", input.KBID, "run_id", runID)
+					}
+				},
+			))
 		}
 		idxr := indexing.New(indexing.NewLlamaIndexIndexer(cfg.LlamaIndexURL, 0), st, logger, idxOpts...)
 		b.Subscribe(cfg.QueueTopicParsed, idxr.Handle)

@@ -103,6 +103,28 @@ func (g *Gateway) workflowDefinitions(c *gin.Context) {
 	g.proxyWorkflow(c, http.MethodGet, "/v1/workflows/definitions")
 }
 
+// Workflow runtime bindings: which published workflow powers chat/ingest for
+// a knowledge base.
+func (g *Gateway) workflowBindings(c *gin.Context) {
+	path := "/v1/workflows/bindings"
+	if query := c.Request.URL.Query().Encode(); query != "" {
+		path += "?" + query
+	}
+	g.proxyWorkflow(c, http.MethodGet, path)
+}
+
+func (g *Gateway) workflowBindingPut(c *gin.Context) {
+	g.proxyWorkflow(c, http.MethodPut, "/v1/workflows/bindings")
+}
+
+func (g *Gateway) workflowBindingDelete(c *gin.Context) {
+	path := "/v1/workflows/bindings"
+	if query := c.Request.URL.Query().Encode(); query != "" {
+		path += "?" + query
+	}
+	g.proxyWorkflow(c, http.MethodDelete, path)
+}
+
 func (g *Gateway) workflowDefinitionCreate(c *gin.Context) {
 	g.proxyWorkflow(c, http.MethodPost, "/v1/workflows/definitions")
 }

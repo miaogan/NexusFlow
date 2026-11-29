@@ -165,6 +165,28 @@ func (c *captureEvents) Publish(_ context.Context, evt webhook.Event) {
 	c.events = append(c.events, evt)
 }
 
+func TestIndexer_RunsAfterIndexHook(t *testing.T) {
+	st, _ := state.NewStore("memory", "")
+	seedTask(t, st, "task-hook", "t1", state.Parsed)
+	hookCh := make(chan AfterIndexInput, 1)
+	i := New(&stubIndexer{}, st, slog.Default(), WithAfterIndex(
+		func(_ context.Context, input AfterIndexInput) { hookCh <- input },
+	))
+
+	payload, _ := json.Marshal(parsedEvent{TaskID: "task-hook", TenantID: "t1", Markdown: "# hi"})
+	if err := i.Handle(context.Background(), queue.Message{Payload: payload}); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	select {
+	case got := <-hookCh:
+		if got.TenantID != "t1" || got.TaskID != "task-hook" || got.Chunks != 2 {
+			t.Fatalf("hook input = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("after-index hook was not called")
+	}
+}
+
 func TestIndexer_EmitsCompletionEvents(t *testing.T) {
 	st, _ := state.NewStore("memory", "")
 	seedTask(t, st, "task-1", "t1", state.Parsed)

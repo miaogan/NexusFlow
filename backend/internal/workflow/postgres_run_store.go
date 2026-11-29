@@ -82,6 +82,17 @@ var runStoreSchema = []string{
 		ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ`,
 	`CREATE INDEX IF NOT EXISTS idx_wf_definitions_tenant
 		ON workflow_definitions (tenant_id, updated_at DESC)`,
+	`CREATE TABLE IF NOT EXISTS workflow_bindings (
+		tenant_id       VARCHAR(64) NOT NULL,
+		kb_id           VARCHAR(64) NOT NULL,
+		purpose         VARCHAR(16) NOT NULL,
+		definition_id   VARCHAR(64) NOT NULL,
+		updated_by      VARCHAR(64) NOT NULL DEFAULT '',
+		updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (tenant_id, kb_id, purpose)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_wf_bindings_definition
+		ON workflow_bindings (tenant_id, definition_id)`,
 	`CREATE TABLE IF NOT EXISTS workflow_definition_versions (
 		definition_id   VARCHAR(64) NOT NULL,
 		tenant_id       VARCHAR(64) NOT NULL,

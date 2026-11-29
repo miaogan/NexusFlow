@@ -586,6 +586,21 @@ export interface WorkflowDefinitionVersion {
   published_at: string;
 }
 
+/** Runtime hooks a published workflow can be bound to per knowledge base. */
+export type WorkflowBindingPurpose = "chat" | "ingest";
+
+export interface WorkflowBinding {
+  tenant_id: string;
+  kb_id: string;
+  purpose: WorkflowBindingPurpose;
+  definition_id: string;
+  updated_by?: string;
+  updated_at: string;
+  definition_name?: string;
+  definition_status?: string;
+  definition_version?: number;
+}
+
 export interface WorkflowDefinitionInput {
   name: string;
   description?: string;

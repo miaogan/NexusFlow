@@ -273,6 +273,10 @@ func (g *Gateway) Router() *gin.Engine {
 	// Workflow DAG validation and execution (proxied to the Go engine).
 	v1.POST("/workflows/validate", RequirePermission("workflow:run"), g.workflowValidate)
 	v1.POST("/workflows/run", RequirePermission("workflow:run"), g.workflowRun)
+	// Runtime bindings: published workflow used by chat / ingest per KB.
+	v1.GET("/workflows/bindings", RequirePermission("workflow:run"), g.workflowBindings)
+	v1.PUT("/workflows/bindings", RequirePermission("workflow:run"), g.workflowBindingPut)
+	v1.DELETE("/workflows/bindings", RequirePermission("workflow:run"), g.workflowBindingDelete)
 	// Saved workflow definitions (create / list / update / delete).
 	v1.GET("/workflows/definitions", RequirePermission("workflow:run"), g.workflowDefinitions)
 	v1.POST("/workflows/definitions", RequirePermission("workflow:run"), g.workflowDefinitionCreate)
@@ -304,6 +308,7 @@ func (g *Gateway) Router() *gin.Engine {
 	// Tenant event webhooks: subscription CRUD and delivery logs.
 	v1.GET("/webhooks", RequirePermission("webhook:write"), g.listWebhooks)
 	v1.POST("/webhooks", RequirePermission("webhook:write"), g.createWebhook)
+	v1.PATCH("/webhooks/:id", RequirePermission("webhook:write"), g.updateWebhook)
 	v1.DELETE("/webhooks/:id", RequirePermission("webhook:write"), g.deleteWebhook)
 	v1.GET("/webhooks/:id/deliveries", RequirePermission("webhook:write"), g.listWebhookDeliveries)
 	v1.POST("/webhooks/:id/test", RequirePermission("webhook:write"), g.testWebhook)
@@ -947,6 +952,14 @@ func (g *Gateway) listFeedback(c *gin.Context) {
 			return
 		}
 		filter.Rating = &v
+	}
+	if raw := c.Query("corrected"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid corrected flag"})
+			return
+		}
+		filter.CorrectedOnly = v
 	}
 	if raw := c.Query("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)

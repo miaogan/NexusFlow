@@ -50,6 +50,7 @@ type httpOptions struct {
 	serviceToken string
 	store        RunStore
 	definitions  DefinitionStore
+	bindings     BindingStore
 }
 
 // HTTPOption configures the workflow HTTP API.
@@ -73,6 +74,12 @@ func WithDefinitionStore(store DefinitionStore) HTTPOption {
 	return func(o *httpOptions) { o.definitions = store }
 }
 
+// WithBindingStore persists which published workflow powers chat/ingest for a
+// knowledge base. Without it bindings are kept in memory.
+func WithBindingStore(store BindingStore) HTTPOption {
+	return func(o *httpOptions) { o.bindings = store }
+}
+
 // NewHTTPHandler builds the workflow engine's HTTP API (used by both the
 // standalone workflow-engine and the all-in-one dev process).
 func NewHTTPHandler(engine *Engine, registry *Registry, opts ...HTTPOption) http.Handler {
@@ -82,6 +89,9 @@ func NewHTTPHandler(engine *Engine, registry *Registry, opts ...HTTPOption) http
 	}
 	if options.definitions == nil {
 		options.definitions = NewMemoryDefinitionStore()
+	}
+	if options.bindings == nil {
+		options.bindings = NewMemoryBindingStore()
 	}
 
 	gin.SetMode(gin.ReleaseMode)
@@ -239,6 +249,15 @@ func NewHTTPHandler(engine *Engine, registry *Registry, opts ...HTTPOption) http
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
+		}
+		// Bindings to a deleted workflow can no longer resolve.
+		if found {
+			if err := options.bindings.DeleteByDefinition(
+				c.Request.Context(), meta.TenantID, c.Param("id"),
+			); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "found": found})
 	})
@@ -490,6 +509,196 @@ func NewHTTPHandler(engine *Engine, registry *Registry, opts ...HTTPOption) http
 	})
 	v1.POST("/runs/:id/resume", func(c *gin.Context) {
 		decideRun(c, engine, options)
+	})
+
+	// Runtime bindings: a knowledge base maps each purpose to one published
+	// workflow. Bindings are metadata; publish state is re-checked on every run.
+	type bindingView struct {
+		Binding
+		DefinitionName    string `json:"definition_name,omitempty"`
+		DefinitionStatus  string `json:"definition_status,omitempty"`
+		DefinitionVersion int    `json:"definition_version,omitempty"`
+	}
+	viewBinding := func(binding *Binding, defs map[string]*Definition) bindingView {
+		view := bindingView{Binding: *binding}
+		if def, ok := defs[binding.DefinitionID]; ok && def != nil {
+			view.DefinitionName = def.Name
+			view.DefinitionStatus = def.Status
+			view.DefinitionVersion = def.Version
+		}
+		return view
+	}
+
+	v1.GET("/bindings", func(c *gin.Context) {
+		meta := requestMeta(c)
+		bindings, err := options.bindings.List(c.Request.Context(), meta.TenantID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		defs, err := options.definitions.List(c.Request.Context(), meta.TenantID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		byID := make(map[string]*Definition, len(defs))
+		for _, def := range defs {
+			byID[def.ID] = def
+		}
+		out := make([]bindingView, 0, len(bindings))
+		for _, binding := range bindings {
+			out = append(out, viewBinding(binding, byID))
+		}
+		c.JSON(http.StatusOK, gin.H{"bindings": out})
+	})
+
+	v1.PUT("/bindings", func(c *gin.Context) {
+		var body struct {
+			KBID         string `json:"kb_id"`
+			Purpose      string `json:"purpose"`
+			DefinitionID string `json:"definition_id"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		kbID := strings.TrimSpace(body.KBID)
+		purpose := strings.TrimSpace(body.Purpose)
+		definitionID := strings.TrimSpace(body.DefinitionID)
+		if kbID == "" || definitionID == "" || !BindingPurposeAllowed(purpose) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "kb_id, a valid purpose (chat|ingest) and definition_id are required",
+			})
+			return
+		}
+		meta := requestMeta(c)
+		def, ok, err := options.definitions.Get(
+			c.Request.Context(), meta.TenantID, definitionID,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "workflow definition not found"})
+			return
+		}
+		if def.Status != DefinitionPublished {
+			c.JSON(http.StatusConflict, gin.H{
+				"error": "only published workflows can be bound; publish it first",
+			})
+			return
+		}
+		if purpose == BindingPurposeChat {
+			for _, node := range def.DAG.Nodes {
+				if node.Type == "human_approval" {
+					c.JSON(http.StatusBadRequest, gin.H{
+						"error": "chat bindings cannot include human_approval nodes",
+					})
+					return
+				}
+			}
+		}
+		binding := &Binding{
+			TenantID: meta.TenantID, KBID: kbID, Purpose: purpose,
+			DefinitionID: definitionID, UpdatedBy: meta.UserID,
+			UpdatedAt: time.Now().UTC(),
+		}
+		if err := options.bindings.Put(c.Request.Context(), binding); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		byID := map[string]*Definition{def.ID: def}
+		c.JSON(http.StatusOK, gin.H{"binding": viewBinding(binding, byID)})
+	})
+
+	v1.DELETE("/bindings", func(c *gin.Context) {
+		kbID := strings.TrimSpace(c.Query("kb_id"))
+		purpose := strings.TrimSpace(c.Query("purpose"))
+		if kbID == "" || !BindingPurposeAllowed(purpose) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "kb_id and a valid purpose (chat|ingest) are required",
+			})
+			return
+		}
+		meta := requestMeta(c)
+		removed, err := options.bindings.Delete(
+			c.Request.Context(), meta.TenantID, kbID, purpose,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"removed": removed})
+	})
+
+	// bindings/run executes the workflow bound to (kb_id, purpose). A missing
+	// binding returns 204 so callers can fail open without an error path.
+	v1.POST("/bindings/run", func(c *gin.Context) {
+		var body struct {
+			KBID    string         `json:"kb_id"`
+			Purpose string         `json:"purpose"`
+			Input   map[string]any `json:"input"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		kbID := strings.TrimSpace(body.KBID)
+		purpose := strings.TrimSpace(body.Purpose)
+		if kbID == "" || !BindingPurposeAllowed(purpose) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "kb_id and a valid purpose (chat|ingest) are required",
+			})
+			return
+		}
+		meta := requestMeta(c)
+		binding, ok, err := options.bindings.Get(
+			c.Request.Context(), meta.TenantID, kbID, purpose,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !ok {
+			c.Status(http.StatusNoContent)
+			return
+		}
+		def, found, err := options.definitions.Get(
+			c.Request.Context(), meta.TenantID, binding.DefinitionID,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "bound workflow definition not found"})
+			return
+		}
+		if def.Status != DefinitionPublished {
+			c.JSON(http.StatusConflict, gin.H{"error": "bound workflow is not published"})
+			return
+		}
+		result, runErr := engine.RunWithOptions(
+			c.Request.Context(), &def.DAG, body.Input,
+			RunOptions{Meta: meta, Store: options.store, DefinitionID: def.ID},
+		)
+		payload := gin.H{
+			"run": result,
+			"definition": gin.H{
+				"id": def.ID, "name": def.Name, "version": def.Version,
+			},
+		}
+		if runErr != nil {
+			payload["error"] = runErr.Error()
+			c.JSON(http.StatusUnprocessableEntity, payload)
+			return
+		}
+		if result.Status == string(RunWaitingApproval) {
+			c.JSON(http.StatusAccepted, payload)
+			return
+		}
+		c.JSON(http.StatusOK, payload)
 	})
 
 	return r

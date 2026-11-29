@@ -35,21 +35,23 @@ func (n QueryStageNode) Run(ctx context.Context, ec *ExecutionContext, config ma
 	if n.Search == nil {
 		return declarativeStage("query"), nil
 	}
-	query := strings.TrimSpace(configString(config, "query"))
+	// Runtime input wins over the authored sample: a workflow bound to chat or
+	// ingest receives the live question / task KB on every invocation.
+	query := strings.TrimSpace(contextString(ec, "query"))
 	if query == "" {
 		if key := configString(config, "query_from"); key != "" {
 			query = contextString(ec, key)
 		}
 	}
 	if query == "" {
-		query = contextString(ec, "query")
+		query = strings.TrimSpace(configString(config, "query"))
 	}
 	if query == "" {
-		return nil, fmt.Errorf("query node requires config.query, config.query_from or input.query")
+		return nil, fmt.Errorf("query node requires input.query, config.query_from or config.query")
 	}
-	kbID := configString(config, "kb_id")
+	kbID := contextString(ec, "kb_id")
 	if kbID == "" {
-		kbID = contextString(ec, "kb_id")
+		kbID = configString(config, "kb_id")
 	}
 	if kbID == "" {
 		kbID = "default"

@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
-import { getUsage, hasPermission, listKnowledgeBases, listTasks } from "../api/client";
+import {
+  getUsage,
+  hasPermission,
+  listApprovals,
+  listKnowledgeBases,
+  listTasks,
+  listWorkflowRuns,
+} from "../api/client";
 import type { LayoutContext } from "../components/Layout";
-import type { KnowledgeBase, TaskSummary, UsageResponse } from "../types";
+import type { KnowledgeBase, TaskSummary, UsageResponse, WorkflowRunState } from "../types";
 import {
   Button,
   Card,
@@ -62,6 +69,8 @@ export default function Dashboard() {
   const [usage, setUsage] = useState<UsageResponse | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<number | null>(null);
+  const [runs, setRuns] = useState<WorkflowRunState[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -95,6 +104,15 @@ export default function Dashboard() {
       listKnowledgeBases()
         .then((res) => setKbs(res.knowledge_bases))
         .catch(() => setKbs([]));
+    }
+
+    if (hasPermission("workflow:run")) {
+      listApprovals("pending")
+        .then((res) => setPendingApprovals((res.approvals ?? []).length))
+        .catch(() => setPendingApprovals(null));
+      listWorkflowRuns(6)
+        .then((res) => setRuns(res.runs))
+        .catch(() => setRuns([]));
     }
   }, [kbID]);
 
@@ -221,6 +239,46 @@ export default function Dashboard() {
           </div>
         </Card>
       </div>
+
+      {hasPermission("workflow:run") && (
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <Card
+            title="最近工作流运行"
+            className="lg:col-span-2"
+            action={<Link to="/approvals" className="text-[11px] text-accent hover:underline">查看全部</Link>}
+          >
+            {runs.length === 0 ? (
+              <p className="py-4 text-xs text-slate-500">还没有工作流运行记录。</p>
+            ) : (
+              <ul className="divide-y divide-white/5">
+                {runs.map((run) => (
+                  <li key={run.id} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs text-slate-200">{run.dag?.name || "未命名工作流"}</p>
+                      <p className="mt-0.5 text-[10px] text-slate-500">
+                        {run.created_at?.replace("T", " ").slice(0, 16)}
+                        {run.pending_node ? ` · 等待 ${run.pending_node}` : ""}
+                      </p>
+                    </div>
+                    <StatePill state={run.status} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          <Card title="待审批">
+            <p className="mt-1 text-3xl font-semibold text-amber-300">{pendingApprovals ?? "-"}</p>
+            <p className="mt-1 text-[10px] text-slate-500">高风险工具调用与挂起的工作流运行</p>
+            <Link
+              to="/approvals"
+              className="mt-3 inline-block text-[11px] text-accent hover:underline"
+            >
+              前往审批中心 →
+            </Link>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

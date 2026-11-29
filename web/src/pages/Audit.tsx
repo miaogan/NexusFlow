@@ -27,6 +27,37 @@ function toRFC3339(value: string): string {
   return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
 }
 
+/** Exports the currently loaded events as an Excel-friendly UTF-8 CSV. */
+function exportCSV(events: AuditEvent[]) {
+  const header = [
+    "id", "time", "action", "decision", "status", "risk",
+    "resource", "user_id", "tenant_id", "trace_id", "detail",
+  ];
+  const rows = events.map((event) => [
+    event.id,
+    new Date(event.ts * 1000).toISOString(),
+    event.action,
+    event.decision,
+    event.status,
+    event.risk,
+    event.resource,
+    event.user_id,
+    event.tenant_id,
+    event.trace_id,
+    JSON.stringify(event.detail ?? {}),
+  ]);
+  const csv = [header, ...rows]
+    .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+    .join("\n");
+  const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `nexusflow-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function Audit() {
   const canRead = hasPermission("trace:read");
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -38,13 +69,15 @@ export default function Audit() {
     since: "",
     until: "",
   });
+  const [limit, setLimit] = useState(100);
+  const [autoRefresh, setAutoRefresh] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await listAudit({
-        limit: 100,
+        limit,
         action: filters.action,
         decision: filters.decision,
         since: toRFC3339(filters.since),
@@ -57,11 +90,17 @@ export default function Audit() {
     } finally {
       setLoading(false);
     }
-  }, [filters]);
+  }, [filters, limit]);
 
   useEffect(() => {
     if (canRead) void load();
   }, [canRead]);
+
+  useEffect(() => {
+    if (!canRead || !autoRefresh) return;
+    const id = window.setInterval(() => void load(), 10000);
+    return () => window.clearInterval(id);
+  }, [canRead, autoRefresh, load]);
 
   if (!canRead) {
     return (
@@ -80,9 +119,14 @@ export default function Audit() {
         title="审计日志"
         description="工具调用、审批决策与 PII 脱敏记录，按租户隔离"
         actions={
-          <Button variant="ghost" onClick={() => load()} disabled={loading}>
-            刷新
-          </Button>
+          <>
+            <Button variant="ghost" onClick={() => exportCSV(events)} disabled={events.length === 0}>
+              导出 CSV
+            </Button>
+            <Button variant="ghost" onClick={() => load()} disabled={loading}>
+              刷新
+            </Button>
+          </>
         }
       />
 
@@ -115,7 +159,7 @@ export default function Audit() {
             className={inputClass}
           />
         </div>
-        <div className="mt-2 flex gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button onClick={() => load()} disabled={loading}>
             {loading ? "查询中…" : "查询"}
           </Button>
@@ -126,6 +170,29 @@ export default function Audit() {
           >
             重置
           </Button>
+          <div className="ml-auto flex items-center gap-3 text-[10px] text-slate-500">
+            <label className="flex items-center gap-1.5">
+              条数
+              <select
+                value={limit}
+                onChange={(e) => setLimit(Number(e.target.value))}
+                className="rounded border border-white/10 bg-ink-950 px-1.5 py-1 text-[10px] text-slate-300 outline-none"
+              >
+                <option value={100}>100</option>
+                <option value={200}>200</option>
+                <option value={500}>500</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh(e.target.checked)}
+                className="accent-[color:var(--accent)]"
+              />
+              自动刷新（10s）
+            </label>
+          </div>
         </div>
       </Card>
 

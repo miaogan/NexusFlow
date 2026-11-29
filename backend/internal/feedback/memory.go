@@ -3,6 +3,7 @@ package feedback
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +54,9 @@ func (s *MemoryStore) List(_ context.Context, f Filter) ([]Entry, error) {
 			continue
 		}
 		if f.NegativeOnly && e.Rating >= 0 {
+			continue
+		}
+		if f.CorrectedOnly && strings.TrimSpace(e.CorrectedAnswer) == "" {
 			continue
 		}
 		out = append(out, e)

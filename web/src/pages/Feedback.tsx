@@ -5,12 +5,13 @@ import { Button, Card, EmptyState, PageHeader, Spinner, Tag } from "../component
 
 const PAGE_SIZE = 20;
 
-type RatingFilter = "all" | "negative" | "positive";
+type RatingFilter = "all" | "negative" | "positive" | "corrected";
 
-const FILTERS: { key: RatingFilter; label: string; rating?: number }[] = [
+const FILTERS: { key: RatingFilter; label: string; rating?: number; corrected?: boolean }[] = [
   { key: "all", label: "全部" },
   { key: "negative", label: "负反馈", rating: -1 },
   { key: "positive", label: "正反馈", rating: 1 },
+  { key: "corrected", label: "仅看纠错", corrected: true },
 ];
 
 function errMsg(e: unknown): string {
@@ -43,7 +44,9 @@ export default function Feedback() {
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const rating = FILTERS.find((item) => item.key === filter)?.rating;
+  const active = FILTERS.find((item) => item.key === filter);
+  const rating = active?.rating;
+  const corrected = active?.corrected;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +54,7 @@ export default function Feedback() {
     try {
       const res = await listFeedback({
         rating,
+        corrected,
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       });
@@ -61,7 +65,7 @@ export default function Feedback() {
     } finally {
       setLoading(false);
     }
-  }, [rating, page]);
+  }, [rating, corrected, page]);
 
   useEffect(() => {
     if (!canRead) return;

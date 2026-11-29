@@ -9,6 +9,7 @@ import {
   replayWebhookDelivery,
   rotateWebhookSecret,
   testWebhook,
+  updateWebhook,
 } from "../api/client";
 import type { WebhookDelivery, WebhookSubscription } from "../types";
 import { Button, Card, EmptyState, PageHeader, Spinner, Tag } from "../components/ui";
@@ -123,6 +124,16 @@ export default function Webhooks() {
       setError(errMsg(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const toggleActive = async (hook: WebhookSubscription) => {
+    try {
+      await updateWebhook(hook.id, { is_active: !hook.is_active });
+      flash(hook.is_active ? "已暂停投递" : "已启用投递");
+      await reload();
+    } catch (e) {
+      setError(errMsg(e));
     }
   };
 
@@ -313,6 +324,13 @@ export default function Webhooks() {
                       创建 {new Date(hook.created_at).toLocaleString()}
                     </span>
                     <div className="ml-auto flex gap-2">
+                      <Button
+                        variant="subtle"
+                        onClick={() => void toggleActive(hook)}
+                        className="px-2 py-1 text-[10px]"
+                      >
+                        {hook.is_active ? "暂停" : "启用"}
+                      </Button>
                       <Button variant="subtle" onClick={() => sendTest(hook)} className="px-2 py-1 text-[10px]">
                         测试
                       </Button>

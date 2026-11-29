@@ -35,8 +35,10 @@ type Filter struct {
 	Rating   *float64
 	// NegativeOnly keeps ratings below zero (used by retrieval down-ranking).
 	NegativeOnly bool
-	Limit        int
-	Offset       int
+	// CorrectedOnly keeps entries that carry a human-corrected answer.
+	CorrectedOnly bool
+	Limit         int
+	Offset        int
 }
 
 // Store persists feedback. Implementations must be safe for concurrent use.

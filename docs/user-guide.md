@@ -108,13 +108,14 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 - “文件管理”支持上传 PDF、Word、Markdown、文本等格式。上传后任务进入“任务中心”，状态为 `PENDING → PARSING → INDEXING → COMPLETED`。
 - 完成解析后，任务详情可以读取 MinerU 生成的布局 JSON（`layout.json`）与抽取图片；这些产物通过 `/v1/media` 受控读取。
 - “重建索引”使用已保存的 Markdown 重新切块与向量化，不需要重新解析原文件。
+- 若知识库绑定了向量化用途的工作流，索引完成（含重建索引）后会自动异步触发一次工作流。
 - “删除”会级联清理对象存储、Markdown/布局产物、向量与 LightRAG 文档状态。
 
 权限：平台 `viewer` 可以查看和检索；上传/删除需要 `editor` 或对应知识库的 `kb:editor` / `kb:admin`。
 
 ### 3.2 检索测试
 
-- 展开“检索参数”可选择召回路由（向量 / BM25）、每路 `top_k`、最终 `TopN` 与重排模型（留空不重排）后执行检索。
+- 展开“检索参数”可选择召回路由（向量 / BM25 / 图谱）、每路 `top_k`、最终 `TopN` 与重排模型（留空不重排）后执行检索；图谱路由来自 LightRAG。
 - 结果会显示融合后的片段与元数据；`meta.retriever=lightrag` 表示该片段来自 LightRAG 图谱路由。
 - 对结果点赞/点踩会写入反馈，用于后续排序惩罚与评测。
 - 空知识库检索返回 `200` 与空结果，不视为故障。
@@ -123,6 +124,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 
 - 支持多轮对话，回答附带引用角标，可跳转查看原片段。
 - 左侧历史会话按当前知识库过滤，超过一页时可“加载更多”。
+- 若当前知识库绑定了问答工作流，每次提问会先执行该工作流并把召回/处理结果注入上下文（页面顶部会提示绑定状态）。
 - 若配置了纠错历史，相似问题会参考人工修正后的答案。
 - 回答不满意时可在消息上提交评分或“纠正答案”，纠正内容会进入纠错池。
 - 开启 `RAG_PII_ENABLED=true` 后，邮箱、手机号等会在提示词与上下文中脱敏，审计中记录 `pii.mask`。
@@ -143,7 +145,34 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 | `agent` | 调用 Agent Hub 的能力或工具 | `agent` 或 `capability`、`input`；需 `WORKFLOW_AGENT_NODE=true` |
 | `nl2sql` | 只读结构化查询 | `sql` / `sql_from` 等 |
 
-画布节点库会按引擎实际注册的类型动态显示；选中节点后可在右侧「节点详情」中编辑 JSON 配置，`query` 与 `sandbox` 会真实调用后端服务。
+画布节点库会按引擎实际注册的类型动态显示；选中节点后可在右侧「节点详情」中编辑 JSON 配置，`query` 与 `sandbox` 会真实调用后端服务。右侧「运行历史」可点击任一次运行展开节点结果、耗时、错误与输出摘要。
+
+#### 应用到问答与向量化
+
+发布后的工作流可以在「应用」弹窗中绑定到知识库，每个知识库每个用途最多绑定一条工作流：
+
+| 用途 | 触发时机 | 运行时输入 |
+| --- | --- | --- |
+| 问答（`chat`） | 每次问答请求（`/v1/chat`、`/chat/stream` 与 OpenAI 兼容端点）先执行一次 | `query`、`kb_id` |
+| 向量化（`ingest`） | 文件索引完成或重建索引完成后异步触发 | `task_id`、`kb_id`、`file_name`、`chunks` |
+
+- `query` 节点优先使用运行时输入（当前问题 / 当前知识库），因此同一工作流可以复用到多个知识库；`config.query` 仅作为没有输入时的示例。
+- 问答工作流的输出会被注入到 RAG 的 system prompt：`query` 节点的 `chunks` 会逐条带上 `chunk_id` 与文件名，`context` / `answer` / `summary` / `text` 字段也会一并注入；回答中的 `[n]` 引用角标仍来自常规检索。单个工作流超过 8 秒、执行失败或没有绑定时会自动跳过，不影响问答本身。
+- 问答题绑定不允许包含 `human_approval` 节点，避免对话被静默挂起。
+- 绑定只要求工作流处于已发布状态；转为草稿后绑定保留但暂停生效，重新发布即恢复；删除工作流会同时清理其绑定。
+- 每次问答/索引触发都会生成一条工作流运行记录，可在「运行历史」中查看，便于排查注入内容。
+
+对应 API：
+
+```bash
+# 列出、创建/替换、解除绑定
+curl -s $GATEWAY/v1/workflows/bindings -H "Authorization: Bearer $TOKEN"
+curl -s -X PUT $GATEWAY/v1/workflows/bindings -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"kb_id":"<kb_id>","purpose":"chat","definition_id":"<workflow_id>"}'
+curl -s -X DELETE "$GATEWAY/v1/workflows/bindings?kb_id=<kb_id>&purpose=chat" \
+  -H "Authorization: Bearer $TOKEN"
+```
 
 示例文件（请求体可直接用于 `/v1/workflows/run`）：
 
@@ -238,7 +267,7 @@ Key 被吊销后立即返回 `401`；超过 `rate_limit_rpm` 返回 `429`。
 
 ### 3.8 Webhook
 
-在“Webhook”页面订阅事件并保存密钥（只显示一次）。支持的事件：
+在“Webhook”页面订阅事件并保存密钥（只显示一次），也可在列表中暂停或重新启用投递。支持的事件：
 
 `task.completed`、`task.failed`、`index.completed`、`workflow.completed`、`workflow.failed`、`workflow.node.started`、`workflow.node.completed`、`workflow.node.failed`、`workflow.node.waiting_approval`、`workflow.node.skipped`、`approval.decided`、`webhook.test`、`*`。
 
@@ -292,9 +321,9 @@ curl -s -X POST $GATEWAY/v1/connectors/<connector_id>/sync -H "Authorization: Be
 
 ### 3.12 用量、审计与指标
 
-- “概览”展示任务数、存储/文件/问答配额使用情况。
-- “反馈审阅”（`user:read`）按正/负反馈筛选评分记录，展示问题、回答、人工纠错与引用片段，便于持续改进检索与生成。
-- “审计日志”可按 `tool.call`、`approval.*`、`pii.mask` 等动作与时间范围查询。
+- “概览”展示任务数、存储/文件/问答配额使用情况；有 `workflow:run` 时还会显示最近工作流运行与待审批数量。
+- “反馈审阅”（`user:read`）按正/负反馈筛选评分记录，或只看含人工纠错的记录，展示问题、回答、纠错与引用片段，便于持续改进检索与生成。
+- “审计日志”可按 `tool.call`、`approval.*`、`pii.mask` 等动作与时间范围查询，支持 100/200/500 条、10 秒自动刷新与 CSV 导出。
 - Gateway `GET /metrics` 提供 Prometheus 指标；`extras` profile 可启动 Prometheus 与 Grafana：
 
 ```bash
@@ -318,7 +347,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml --profile extras up 
 | POST | `/v1/search` | 多路召回 + 融合检索 | `search:use` |
 | POST | `/v1/chat` | RAG 问答（返回 citations） | `search:use` |
 | GET | `/v1/conversations` | 会话列表 / 详情 | `search:use` |
-| POST/GET | `/v1/feedback` | 提交评分或纠错 / 列表 | 登录 / `user:read` |
+| POST/GET | `/v1/feedback` | 提交评分或纠错 / 列表（`?corrected=true` 仅看纠错） | 登录 / `user:read` |
 | GET | `/v1/corrected-answers?query=` | 相似问题的人工纠正 | `search:use` |
 | POST | `/v1/workflows/validate`、`/run` | DAG 校验 / 运行 | `workflow:run` |
 | GET | `/v1/workflows/runs`、`/{id}`、`/{id}/children` | 运行列表 / 详情 / 循环子运行 | `workflow:run` |
@@ -328,7 +357,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml --profile extras up 
 | GET/POST/DELETE | `/v1/agents`、`/v1/agents/{name}/call` | SubAgent 管理与调用 | `user:read` / `search:use` |
 | GET/POST/DELETE | `/v1/api-keys` | 签发 / 列表 / 吊销 | `apikey:write` |
 | POST | `/v1/openai/chat/completions` | OpenAI 兼容端点 | `chat:completions` |
-| GET/POST | `/v1/webhooks` | 订阅管理与测试 | `webhook:write` |
+| GET/POST/PATCH | `/v1/webhooks` | 订阅管理、启停与测试 | `webhook:write` |
 | GET/POST | `/v1/connectors` | 数据连接器 | `kb:write` |
 | POST | `/v1/sandbox/execute` | 执行代码 | `sandbox:execute` |
 | GET/POST | `/v1/users`、`/v1/roles` | 用户与角色管理 | `user:read` / `role:read` |

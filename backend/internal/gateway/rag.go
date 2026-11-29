@@ -122,6 +122,7 @@ func (g *Gateway) chat(c *gin.Context) {
 	if !g.allowQuery(c) {
 		return
 	}
+	body = g.augmentChatWithWorkflow(c, body)
 	if status := g.proxyRAG(c, http.MethodPost, "/v1/chat", body); status >= 200 && status < 300 {
 		g.recordQuery(c)
 	}
@@ -140,6 +141,7 @@ func (g *Gateway) chatStream(c *gin.Context) {
 	if !g.allowQuery(c) {
 		return
 	}
+	body = g.augmentChatWithWorkflow(c, body)
 	resp, err := g.rag.do(c, http.MethodPost, "/v1/chat/stream", body)
 	if err != nil {
 		g.logger.Error("rag agent stream failed", "error", err)

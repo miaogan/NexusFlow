@@ -255,6 +255,9 @@ services:
       # Publish task/index events to the gateway webhook ingest endpoint.
       GATEWAY_URL: "http://gateway:8080"
       WEBHOOK_EVENTS_TOKEN: ${WEBHOOK_EVENTS_TOKEN:-}
+      # Trigger the knowledge base's bound ingest workflow after indexing.
+      WORKFLOW_TARGET: "http://workflow-engine:8081"
+      WORKFLOW_SERVICE_TOKEN: ${WORKFLOW_SERVICE_TOKEN:-}
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/healthz"]

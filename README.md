@@ -199,21 +199,21 @@ make web-dev        # http://localhost:5173
 | 页面 | 路径 | 功能 |
 | --- | --- | --- |
 | 登录 / 注册 | `/login` | 账号密码登录、自助注册、匿名浏览 |
-| 概览 | `/` | 任务统计、租户存储/文件/问答配额卡片、最近任务 |
+| 概览 | `/` | 任务统计、租户存储/文件/问答配额、最近任务、待审批数与最近工作流运行（需 `workflow:run`） |
 | 文件管理 | `/files` | 按知识库上传、查看状态、级联删除与重建索引（viewer 只读） |
 | 任务中心 | `/tasks` | 任务列表、状态过滤、自动轮询、详情 |
-| 检索测试 | `/search` | 多路召回检索、召回路由 / topK / 最终 TopN / 重排参数、赞/踩反馈与链路分解 |
+| 检索测试 | `/search` | 向量 / BM25 / 图谱多路召回、topK / 最终 TopN / 重排参数、赞/踩反馈与链路分解 |
 | 智能问答 | `/chat` | 多轮 RAG 问答、过程节点、检索知识、正文引用一键跳转、历史会话分页 |
 | SubAgent 管理 | `/subagents` | 自定义 HTTP / Sandbox Agent 的注册、技能声明、在线调试（需 `user:read`，写操作需 `user:write`） |
 | 用户管理 | `/users` | 用户 CRUD、角色与权限点管理（需 `user:read`） |
-| 反馈审阅 | `/feedback` | 正/负反馈筛选、问题与回答回看、人工纠错与引用片段（需 `user:read`） |
+| 反馈审阅 | `/feedback` | 正/负反馈与“仅看纠错”筛选、问题与回答回看、人工纠错与引用片段（需 `user:read`） |
 | 沙箱 Playground | `/sandbox` | 自定义代码执行、依赖包与环境变量、输入/输出合约调试 |
-| 工作流编排 | `/workflow` | 拖拽节点、连线、DAG 校验与试运行 |
+| 工作流编排 | `/workflow` | 拖拽节点、连线、DAG 校验与试运行；发布后可绑定为知识库的问答/向量化运行时 |
 | 审批中心 | `/approvals` | 工具审批收件箱与工作流运行列表 / 节点时间线 / 循环子运行 / 批准恢复（需 `workflow:run`） |
-| 审计日志 | `/audit` | 按动作、决策与时间范围查询工具调用、审批与 PII 脱敏记录（需 `trace:read`） |
+| 审计日志 | `/audit` | 按动作、决策与时间范围查询，支持条数选择、自动刷新与 CSV 导出（需 `trace:read`） |
 | 数据连接器 | `/connectors` | 站点抓取 / S3 / 数据库连接器的创建、手动同步与删除（需 `kb:write`） |
 | API Key | `/api-keys` | 签发、吊销、作用域与知识库绑定，明文仅创建时展示（需 `apikey:write`） |
-| Webhook | `/webhooks` | 事件订阅、签名密钥一次性展示、投递日志与载荷查看（需 `webhook:write`） |
+| Webhook | `/webhooks` | 事件订阅、暂停/启用、签名密钥一次性展示、投递日志与载荷查看（需 `webhook:write`） |
 
 访问控制台会跳转 `/login`：用种子管理员 `admin / admin123` 登录，或自助注册（默认 viewer 角色），也可点"以匿名身份浏览"（需 `ALLOW_ANONYMOUS=true`）。登录后右上角显示当前身份、知识库切换器与当前库角色（管理员/编辑者/只读），导航按权限动态显示：拥有 `user:read` 可见"SubAgent 管理"、"反馈审阅"与"用户管理"，`kb:write` 可见"数据连接器"，`workflow:run` 可见"审批中心"，`trace:read` 可见"审计日志"，`apikey:write` / `webhook:write` 分别可见"API Key"与"Webhook"。SubAgent 页面写操作需 `user:write`，且 Hub 需开启 `AGENT_HUB_DYNAMIC_REGISTRATION`。知识库管理员可在"管理"弹窗中改名、删除与授权成员。
 
@@ -308,6 +308,8 @@ PENDING → FETCHED → PARSING → PARSED → CHUNKED → EMBEDDED → INDEXED 
 
 **DAG 引擎**（`backend/internal/workflow`）：校验节点类型、引用完整性与环路，按拓扑层级并发执行就绪节点，上游输出写入共享 `ExecutionContext`。
 
+**运行时绑定**（`workflow_bindings`）：已发布工作流可按「知识库 + 用途」绑定，每用途唯一。`chat` 绑定在每次问答（`/v1/chat`、`/chat/stream`、OpenAI 兼容端点）前执行，`query` 节点优先使用本次问题与知识库，召回片段及 `context/answer/summary/text` 输出注入 system prompt；无绑定、执行失败或超过 8 秒时自动跳过，引用角标仍来自常规检索。`ingest` 绑定在文件索引或重建索引完成后由 processing-worker 异步触发，输入含 `task_id` / `kb_id` / `file_name` / `chunks`。绑定只接受已发布工作流，问答用途拒绝 `human_approval`；转草稿后绑定保留但暂停生效，删除定义会清理绑定。
+
 **控制流节点**：`condition` 按 `field`（`${node.field}` / `node.field` / 字面量）与 `equals` / `not_equals` / `in` / `contains`（缺省真值判断）选择 `then` / `else` 分支；引擎跳过“从被丢弃目标可达且从选中目标不可达”的节点，汇聚节点仍会执行，结果返回 `skipped` 列表。`loop` 对 `items`（或 `items_from`）逐元素并发执行 `sub_dag`（`max_concurrency` 默认 4、上限 16），每项输入为 `item` / `index`，聚合 `count` / `failed` / `results`；默认任一元素失败即整体失败，`continue_on_error=true` 可收集部分结果。配置 RunStore 时每次迭代会作为子运行持久化（`parent_run_id` / `parent_node_id` / `parent_index`），可经 `GET /v1/workflows/runs/{id}/children` 查看，且不进入顶层运行列表、不重复发 Webhook。`then` / `else` 必须是 condition 的下游，嵌套 loop 在 `/v1/workflows/validate` 阶段拒绝。
 
 **NL2SQL 节点**（`type: "nl2sql"`）：配置 `sql` 直接执行，或用 `sql_from` 引用上游输出（如 `query.sql`）；配置 `question` / `question_from` 且启用 `NL2SQL_LLM_*` 时由 LLM 生成 SQL。内置只读护栏：只允许单条 `SELECT` / `WITH ... SELECT`，剔除注释与尾分号，拒绝堆叠语句、DDL/DML 关键字、`SELECT INTO` 与 `FOR UPDATE`；执行时统一包裹 `LIMIT`（`NL2SQL_MAX_ROWS`，默认 200）并受 `NL2SQL_TIMEOUT` 约束。数据库连接由 `NL2SQL_DATABASE_URL` 注入，生产应使用 SELECT-only 角色。
@@ -368,6 +370,7 @@ PENDING → FETCHED → PARSING → PARSED → CHUNKED → EMBEDDED → INDEXED 
 | GET/POST | `/v1/api-keys` | `apikey:write` | 列出 / 签发租户 API Key（明文仅创建时返回） |
 | DELETE | `/v1/api-keys/:id` | `apikey:write` | 吊销 API Key |
 | GET/POST | `/v1/webhooks` | `webhook:write` | 租户 Webhook 订阅列表 / 创建（密钥仅创建时返回） |
+| PATCH | `/v1/webhooks/:id` | `webhook:write` | 更新名称、目标、事件或启停状态（密钥不变） |
 | DELETE | `/v1/webhooks/:id` | `webhook:write` | 删除订阅（级联删除投递日志） |
 | GET | `/v1/webhooks/:id/deliveries` | `webhook:write` | 投递日志与重试状态（`?status=FAILED` 过滤死信） |
 | POST | `/v1/webhooks/:id/test` | `webhook:write` | 测试投递（`webhook.test`） |
@@ -434,6 +437,7 @@ flowchart LR
 | `GET /v1/workflows/runs`、`/v1/workflows/runs/{id}` | `workflow:run` | 运行列表（仅顶层）/ 详情 |
 | `GET /v1/workflows/runs/{id}/children` | `workflow:run` | loop 节点各次迭代的持久化子运行 |
 | `POST /v1/workflows/runs/{id}/{approve,resume}` | `workflow:run` | 审批并恢复挂起的 run，重复审批 409 |
+| `GET/PUT/DELETE /v1/workflows/bindings` | `workflow:run` | 按知识库绑定问答/向量化工作流，或查询/解除绑定 |
 | `GET /v1/approvals`、`/v1/approvals/{id}` | `workflow:run` | 工具审批待办 / 详情 |
 | `POST /v1/approvals/{id}/decide` | `workflow:run` | 批准 / 拒绝高风险工具 |
 | `GET /v1/audit` | `trace:read` | 工具 / 审批 / PII 审计查询，支持 `since` / `until`（RFC3339 或 unix 秒） |
@@ -447,7 +451,7 @@ flowchart LR
 | `python -m nexusflow_agents.mcp.stdio` | `AGENT_HUB_MCP_ENABLED` | MCP Server（stdio 传输，本地进程） |
 | `GET/POST /v1/api-keys`、`DELETE /v1/api-keys/{id}` | `apikey:write` | 签发 / 列出 / 吊销租户 API Key（明文仅创建时返回） |
 | `POST /v1/openai/chat/completions` | API Key `chat:completions` 或 JWT `search:use` | OpenAI 兼容问答（流式 / 非流式，引用透传；支持 `system`、`temperature`、`max_tokens`） |
-| `GET/POST /v1/webhooks`、`DELETE /v1/webhooks/{id}` | `webhook:write` | Webhook 订阅列表 / 创建 / 删除 |
+| `GET/POST /v1/webhooks`、`PATCH/DELETE /v1/webhooks/{id}` | `webhook:write` | Webhook 订阅列表 / 创建 / 更新启停 / 删除 |
 | `GET /v1/webhooks/{id}/deliveries` | `webhook:write` | 投递日志（状态、尝试次数、HTTP 状态与响应；`?status=FAILED` 查看死信） |
 | `POST /v1/webhooks/{id}/test` | `webhook:write` | 发送 `webhook.test` 测试投递 |
 | `POST /v1/webhooks/{id}/rotate-secret` | `webhook:write` | 轮换签名密钥（新密钥仅返回一次） |
@@ -538,7 +542,7 @@ MEMORY_EMBEDDING_MODEL=text-embedding-3-small
 - **问答页反馈**：每条回答支持「有帮助 / 没帮助」，提交时携带 `trace_id`、`conversation_id`、`message_id`、query、answer、引用 chunk 与意图标签；点「没帮助」后可补充纠正答案（`corrected_answer`，覆盖更新同一评分）；点击正文 `[n]` 引用同时上报 `user.citation_click` 隐式正反馈。
 - **检索页反馈**：保留赞/踩，落库的同时旁路写入 trace score（Langfuse 可用时）。
 - **持久化**：`FEEDBACK_DRIVER=memory|postgres`。Postgres 启动时自动建 `rag_feedback` 表，按 `tenant_id + user_id + subject_id + name` 覆盖更新，同一消息只保留最新评分；生产 compose 默认 `postgres`，即使 tracing 为 Noop 也不会丢数据。
-- **评审查询**：`GET /v1/feedback?rating=-1&limit=20`（需 `user:read`，按租户隔离），返回 query/answer/引用/纠正答案等字段。
+- **评审查询**：`GET /v1/feedback?rating=-1&limit=20`（需 `user:read`，按租户隔离），返回 query/answer/引用/纠正答案等字段；`?corrected=true` 只返回含人工纠错的记录。
 - **低分归因**：`eval/analyze_feedback.py` 拉取负反馈，按 `generation_wrong / retrieval_miss / citation_missing / citation_out_of_range / unclassified` 归因，输出 `eval/feedback_report.json` 与可回放的 `eval/regressions.jsonl`。
 - **闭环回灌**：`GET /v1/corrected-answers?query=...`（需 `search:use`）按问题相似度返回高分历史纠正答案；agent-hub 在检索前置步骤调用该接口，把命中的纠正答案注入 Prompt（`RAG_CORRECTED_TOP_K`，失败自动降级为普通 RAG）。检索侧的负反馈在线降权见上文 `FeedbackPenalty`。
 

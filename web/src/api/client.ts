@@ -43,6 +43,8 @@ import type {
   ValidationResult,
   WebhookDelivery,
   WebhookSubscription,
+  WorkflowBinding,
+  WorkflowBindingPurpose,
   WorkflowDefinition,
   WorkflowDefinitionInput,
   WorkflowDefinitionVersion,
@@ -315,9 +317,10 @@ export async function retryTask(
 }
 
 export interface SearchOptions {
-  /** Recall routes to enable; both default to true. */
+  /** Recall routes to enable; vector and bm25 default to true, graph to false. */
   vector?: boolean;
   bm25?: boolean;
+  graph?: boolean;
   topK?: number;
   finalTopN?: number;
   rerankModel?: string;
@@ -332,6 +335,7 @@ export async function runSearch(
   const routes: { type: string; top_k: number }[] = [];
   if (options.vector !== false) routes.push({ type: "vector", top_k: topK });
   if (options.bm25 !== false) routes.push({ type: "bm25", top_k: topK });
+  if (options.graph === true) routes.push({ type: "graph", top_k: topK });
   return request<SearchResponse>(`${GATEWAY_BASE}/v1/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -667,6 +671,8 @@ export async function getUsage(): Promise<UsageResponse> {
 export interface FeedbackQuery {
   /** Exact rating filter, e.g. -1 for negative feedback. */
   rating?: number;
+  /** Keep only entries that carry a human-corrected answer. */
+  corrected?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -679,6 +685,7 @@ export async function listFeedback(
     offset: String(query.offset ?? 0),
   });
   if (query.rating !== undefined) params.set("rating", String(query.rating));
+  if (query.corrected) params.set("corrected", "true");
   const res = await request<{ feedback: FeedbackEntry[] | null; count: number }>(
     `${GATEWAY_BASE}/v1/feedback?${params.toString()}`,
   );
@@ -889,6 +896,36 @@ export async function listWorkflowDefinitions(): Promise<{
   return { definitions: res.definitions ?? [] };
 }
 
+export async function listWorkflowBindings(): Promise<{ bindings: WorkflowBinding[] }> {
+  const res = await request<{ bindings: WorkflowBinding[] | null }>(
+    `${GATEWAY_BASE}/v1/workflows/bindings`,
+  );
+  return { bindings: res.bindings ?? [] };
+}
+
+export async function bindWorkflow(input: {
+  kb_id: string;
+  purpose: WorkflowBindingPurpose;
+  definition_id: string;
+}): Promise<{ binding: WorkflowBinding }> {
+  return request<{ binding: WorkflowBinding }>(`${GATEWAY_BASE}/v1/workflows/bindings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function unbindWorkflow(
+  kbID: string,
+  purpose: WorkflowBindingPurpose,
+): Promise<{ removed: boolean }> {
+  const params = new URLSearchParams({ kb_id: kbID, purpose });
+  return request<{ removed: boolean }>(
+    `${GATEWAY_BASE}/v1/workflows/bindings?${params.toString()}`,
+    { method: "DELETE" },
+  );
+}
+
 export async function createWorkflowDefinition(
   input: WorkflowDefinitionInput,
 ): Promise<{ definition: WorkflowDefinition }> {
@@ -1013,6 +1050,24 @@ export async function createWebhook(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
+  });
+}
+
+export interface UpdateWebhookInput {
+  name?: string;
+  target_url?: string;
+  events?: string[];
+  is_active?: boolean;
+}
+
+export async function updateWebhook(
+  id: string,
+  patch: UpdateWebhookInput,
+): Promise<{ webhook: WebhookSubscription }> {
+  return request(`${GATEWAY_BASE}/v1/webhooks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
   });
 }
 

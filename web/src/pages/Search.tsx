@@ -33,6 +33,7 @@ export default function Search() {
   const [showParams, setShowParams] = useState(false);
   const [vector, setVector] = useState(true);
   const [bm25, setBm25] = useState(true);
+  const [graph, setGraph] = useState(false);
   const [topK, setTopK] = useState(20);
   const [finalTopN, setFinalTopN] = useState(5);
   const [rerank, setRerank] = useState("");
@@ -61,8 +62,8 @@ export default function Search() {
 
   const handleSearch = async () => {
     if (!query.trim()) return;
-    if (!vector && !bm25) {
-      setError("至少启用一路召回（向量或 BM25）");
+    if (!vector && !bm25 && !graph) {
+      setError("至少启用一路召回（向量、BM25 或图谱）");
       return;
     }
     setSearching(true);
@@ -72,6 +73,7 @@ export default function Search() {
         await runSearch(query.trim(), kbID, {
           vector,
           bm25,
+          graph,
           topK,
           finalTopN,
           rerankModel: rerank,
@@ -190,7 +192,9 @@ export default function Search() {
           >
             检索参数 {showParams ? "▲" : "▼"}
           </button>
-          <span>向量 {vector ? "开" : "关"} · BM25 {bm25 ? "开" : "关"}</span>
+          <span>
+            向量 {vector ? "开" : "关"} · BM25 {bm25 ? "开" : "关"} · 图谱 {graph ? "开" : "关"}
+          </span>
           <span>每路 topK {topK} · 最终 TopN {finalTopN}</span>
           <span>{rerank.trim() ? `重排 ${rerank.trim()}` : "不重排"}</span>
         </div>
@@ -216,6 +220,15 @@ export default function Search() {
                   className="accent-[color:var(--accent)]"
                 />
                 BM25 关键词
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={graph}
+                  onChange={(e) => setGraph(e.target.checked)}
+                  className="accent-[color:var(--accent)]"
+                />
+                图谱召回（LightRAG）
               </label>
             </div>
             <label className="block">
@@ -256,6 +269,7 @@ export default function Search() {
                 onClick={() => {
                   setVector(true);
                   setBm25(true);
+                  setGraph(false);
                   setTopK(20);
                   setFinalTopN(5);
                   setRerank("");

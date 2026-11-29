@@ -51,8 +51,17 @@ interface Props {
   runOutput: string | null;
   runs?: WorkflowRunState[];
   runsLoading?: boolean;
+  selectedRun?: WorkflowRunState | null;
+  runDetailLoading?: boolean;
+  onSelectRun?: (id: string) => void;
   readOnly?: boolean;
   onApplyConfig?: (nodeId: string, config: Record<string, unknown> | undefined) => void;
+}
+
+function formatDuration(ns: number): string {
+  if (!ns) return "0 ms";
+  const ms = ns / 1_000_000;
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(0)} ms`;
 }
 
 export default function Inspector({
@@ -69,6 +78,9 @@ export default function Inspector({
   runOutput,
   runs = [],
   runsLoading = false,
+  selectedRun = null,
+  runDetailLoading = false,
+  onSelectRun,
   readOnly = false,
   onApplyConfig,
 }: Props) {
@@ -285,23 +297,111 @@ export default function Inspector({
           ) : (
             <ul className="space-y-1.5">
               {runs.slice(0, 6).map((run) => (
-                <li
-                  key={run.id}
-                  className="rounded-lg border border-white/5 bg-ink-800/50 px-2.5 py-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <StatePill state={run.status} />
-                    <span className="ml-auto text-[9px] text-slate-600">
-                      {run.created_at?.replace("T", " ").slice(5, 16)}
-                    </span>
-                  </div>
-                  <p className="mt-1 truncate text-[9px] text-slate-500">
-                    {run.order?.length ?? 0} 节点 · {run.results?.length ?? 0} 完成
-                    {run.error ? ` · ${run.error}` : ""}
-                  </p>
+                <li key={run.id}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectRun?.(run.id)}
+                    className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
+                      selectedRun?.id === run.id
+                        ? "border-accent/40 bg-accent/5"
+                        : "border-white/5 bg-ink-800/50 hover:border-white/15"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <StatePill state={run.status} />
+                      <span className="ml-auto text-[9px] text-slate-600">
+                        {run.created_at?.replace("T", " ").slice(5, 16)}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-[9px] text-slate-500">
+                      {run.order?.length ?? 0} 节点 · {run.results?.length ?? 0} 完成
+                      {run.error ? ` · ${run.error}` : ""}
+                    </p>
+                  </button>
                 </li>
               ))}
             </ul>
+          )}
+
+          {runDetailLoading && (
+            <p className="mt-2 flex items-center gap-2 text-[10px] text-slate-500">
+              <Spinner className="h-3 w-3" /> 加载运行详情…
+            </p>
+          )}
+
+          {!runDetailLoading && selectedRun && (
+            <div className="mt-2 space-y-2 rounded-lg border border-white/10 bg-ink-950/60 p-2.5">
+              <div className="flex items-center gap-2">
+                <StatePill state={selectedRun.status} />
+                <span className="truncate font-mono text-[9px] text-slate-500">
+                  {selectedRun.id.slice(0, 12)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectRun?.("")}
+                  className="ml-auto text-[9px] text-slate-500 hover:text-slate-300"
+                >
+                  收起
+                </button>
+              </div>
+              <p className="text-[9px] text-slate-500">
+                创建 {selectedRun.created_at?.replace("T", " ").slice(0, 19)} · 更新{" "}
+                {selectedRun.updated_at?.replace("T", " ").slice(0, 19)}
+              </p>
+              {selectedRun.pending_node && (
+                <p className="text-[10px] text-amber-300">等待审批节点：{selectedRun.pending_node}</p>
+              )}
+              {selectedRun.approved_by && (
+                <p className="text-[10px] text-emerald-300">
+                  审批人 {selectedRun.approved_by}
+                  {selectedRun.approval_reason ? ` · ${selectedRun.approval_reason}` : ""}
+                </p>
+              )}
+              {selectedRun.error && (
+                <p className="break-words rounded border border-rose-500/20 bg-rose-500/5 p-1.5 text-[10px] text-rose-300">
+                  {selectedRun.error}
+                </p>
+              )}
+
+              {(!selectedRun.results || selectedRun.results.length === 0) ? (
+                <p className="text-[10px] text-slate-500">暂无节点结果。</p>
+              ) : (
+                <ul className="space-y-1">
+                  {selectedRun.results.map((node) => (
+                    <li key={node.node_id} className="rounded border border-white/5 px-2 py-1.5">
+                      <div className="flex items-center gap-1.5 text-[10px]">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            node.error ? "bg-rose-400" : "bg-emerald-400"
+                          }`}
+                        />
+                        <span className="truncate text-slate-300">{node.node_id}</span>
+                        <span className={`ml-auto ${node.error ? "text-rose-300" : "text-slate-600"}`}>
+                          {node.error ? "FAILED" : formatDuration(node.duration)}
+                        </span>
+                      </div>
+                      {node.error && (
+                        <p className="mt-0.5 break-words text-[9px] text-rose-300">{node.error}</p>
+                      )}
+                      {node.output && (
+                        <details className="mt-0.5">
+                          <summary className="cursor-pointer text-[9px] text-slate-500">输出</summary>
+                          <pre className="mt-0.5 max-h-28 overflow-auto rounded bg-ink-950 p-1.5 text-[9px] text-slate-400">
+                            {JSON.stringify(node.output, null, 2)}
+                          </pre>
+                        </details>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {selectedRun.skipped && selectedRun.skipped.length > 0 && (
+                <p className="text-[9px] text-slate-500">
+                  跳过：{selectedRun.skipped.join(", ")}
+                </p>
+              )}
+            </div>
           )}
         </section>
       </div>

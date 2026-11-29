@@ -73,6 +73,19 @@ func TestWebhookManagementAndDelivery(t *testing.T) {
 		t.Fatalf("list status = %d body=%s", rec.Code, rec.Body.String())
 	}
 
+	rec = call(t, g.Router(), http.MethodPatch, "/v1/webhooks/"+created.Webhook.ID, admin,
+		map[string]any{"is_active": false, "name": "ci-paused"})
+	if rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"is_active":false`) ||
+		!strings.Contains(rec.Body.String(), "ci-paused") {
+		t.Fatalf("patch status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = call(t, g.Router(), http.MethodPatch, "/v1/webhooks/"+created.Webhook.ID, admin,
+		map[string]any{"is_active": true})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"is_active":true`) {
+		t.Fatalf("reactivate status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
 	// Wrong token must be rejected.
 	req := httptest.NewRequest(http.MethodPost, "/v1/internal/events",
 		strings.NewReader(`{"type":"task.completed","tenant_id":"t1"}`))

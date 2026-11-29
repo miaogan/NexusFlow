@@ -1,8 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useOutletContext } from "react-router-dom";
-import { chatStream, getConversation, listConversations, submitFeedback } from "../api/client";
+import { Link, useOutletContext } from "react-router-dom";
+import {
+  chatStream,
+  getConversation,
+  hasPermission,
+  listConversations,
+  listWorkflowBindings,
+  submitFeedback,
+} from "../api/client";
 import type { LayoutContext } from "../components/Layout";
-import type { ChatMessage, Citation, ConversationSummary, IntentInfo } from "../types";
+import type {
+  ChatMessage,
+  Citation,
+  ConversationSummary,
+  IntentInfo,
+  WorkflowBinding,
+} from "../types";
 import MediaGallery, { parseImageUrls } from "../components/MediaGallery";
 import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
 
@@ -72,6 +85,7 @@ function StageChip({
 export default function Chat() {
   const { kbID } = useOutletContext<LayoutContext>();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [chatBinding, setChatBinding] = useState<WorkflowBinding | null>(null);
   const [convTotal, setConvTotal] = useState(0);
   const [convLoading, setConvLoading] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -121,6 +135,26 @@ export default function Chat() {
   useEffect(() => {
     void refreshConversations();
   }, [refreshConversations]);
+
+  // Surface the bound chat workflow so users know a pre-step runs per turn.
+  useEffect(() => {
+    if (!hasPermission("workflow:run")) {
+      setChatBinding(null);
+      return;
+    }
+    let alive = true;
+    listWorkflowBindings()
+      .then((res) => {
+        if (!alive) return;
+        setChatBinding(
+          res.bindings.find((binding) => binding.purpose === "chat" && binding.kb_id === kbID) ?? null,
+        );
+      })
+      .catch(() => alive && setChatBinding(null));
+    return () => {
+      alive = false;
+    };
+  }, [kbID]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
@@ -358,6 +392,25 @@ export default function Chat() {
         title="智能问答"
         description="多轮 RAG 问答：过程节点、检索知识、正文引用与一键跳转"
       />
+
+      {chatBinding && (
+        <div
+          className={`panel mb-3 flex flex-wrap items-center gap-2 p-2.5 text-[11px] ${
+            chatBinding.definition_status === "published" ? "text-sky-300" : "text-amber-300"
+          }`}
+        >
+          <span>
+            已绑定问答工作流「{chatBinding.definition_name ?? chatBinding.definition_id}」
+            {chatBinding.definition_version ? ` v${chatBinding.definition_version}` : ""}
+            {chatBinding.definition_status === "published"
+              ? "：每次提问会先执行并注入上下文。"
+              : "：当前未发布，暂不生效。"}
+          </span>
+          <Link to="/workflow" className="ml-auto text-accent hover:underline">
+            管理绑定
+          </Link>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 gap-4">
         <aside className="panel flex w-60 shrink-0 flex-col p-3">

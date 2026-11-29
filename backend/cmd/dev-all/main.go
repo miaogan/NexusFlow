@@ -361,6 +361,7 @@ func main() {
 			workflow.WithServiceToken(cfg.WorkflowServiceToken),
 			workflow.WithRunStore(wfRunStore),
 			workflow.WithDefinitionStore(workflow.DefinitionStoreFor(wfRunStore)),
+			workflow.WithBindingStore(workflow.BindingStoreFor(wfRunStore)),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

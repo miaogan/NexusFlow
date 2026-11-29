@@ -91,6 +91,71 @@ func (g *Gateway) createWebhook(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"webhook": saved, "secret": secret})
 }
 
+type updateWebhookReq struct {
+	Name      *string   `json:"name"`
+	TargetURL *string   `json:"target_url"`
+	Events    *[]string `json:"events"`
+	IsActive  *bool     `json:"is_active"`
+}
+
+// updateWebhook edits a subscription in place; the signing secret is unchanged.
+func (g *Gateway) updateWebhook(c *gin.Context) {
+	if g.webhooks == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "webhook store not configured (set WEBHOOK_DRIVER)"})
+		return
+	}
+	var body updateWebhookReq
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	p, _ := tenant.From(c.Request.Context())
+	sub, err := g.webhooks.Store().GetSubscription(c.Request.Context(), p.TenantID, c.Param("id"))
+	if err != nil {
+		if errors.Is(err, webhook.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "webhook not found"})
+			return
+		}
+		g.logger.Error("get webhook failed", "tenant", p.TenantID, "error", err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		if name == "" || len(name) > 128 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "name must be 1-128 characters"})
+			return
+		}
+		sub.Name = name
+	}
+	if body.TargetURL != nil {
+		target := strings.TrimSpace(*body.TargetURL)
+		if err := g.webhooks.Policy().Validate(c.Request.Context(), target); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		sub.TargetURL = target
+	}
+	if body.Events != nil {
+		events, err := webhook.NormalizeEvents(*body.Events)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		sub.Events = events
+	}
+	if body.IsActive != nil {
+		sub.IsActive = *body.IsActive
+	}
+	saved, err := g.webhooks.Store().UpdateSubscription(c.Request.Context(), sub)
+	if err != nil {
+		g.logger.Error("update webhook failed", "tenant", p.TenantID, "error", err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"webhook": saved})
+}
+
 func (g *Gateway) listWebhooks(c *gin.Context) {
 	if g.webhooks == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "webhook store not configured (set WEBHOOK_DRIVER)"})

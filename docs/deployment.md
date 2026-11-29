@@ -242,7 +242,7 @@ OPENSANDBOX_TEST_IMAGE=opensandbox/code-interpreter:latest \
 - 自定义 SubAgent 注册表：`AGENT_HUB_REGISTRY_DRIVER=memory|postgres`；Postgres 模式需 `AGENT_HUB_REGISTRY_DATABASE_URL`，启动时幂等创建 `custom_agents` 并加载该租户的自定义 Agent。写接口仍受 `AGENT_HUB_DYNAMIC_REGISTRATION` 控制。
 - 审批与审计持久化：`AGENT_HUB_APPROVAL_DRIVER` / `AGENT_HUB_AUDIT_DRIVER=postgres` 时需 `AGENT_HUB_STATE_DATABASE_URL`，启动幂等创建 `agent_approvals` / `audit_logs`；数据库不可用时记录告警并回退内存，不影响 Hub 启动。
 - 工作流运行持久化：`WORKFLOW_RUN_STORE_DRIVER=postgres` 时需 `WORKFLOW_RUN_DATABASE_URL`，启动幂等创建 `workflow_executions` / `workflow_approvals`；连接失败回退 `MemoryRunStore` 并告警。
-- 生产必须设置 `WORKFLOW_SERVICE_TOKEN`（gateway / workflow 两侧一致），agent-hub 通过 `AGENT_HUB_WORKFLOW_SERVICE_TOKEN` 使用同一值；为空表示不做直连校验，仅限本机开发。
+- 生产必须设置 `WORKFLOW_SERVICE_TOKEN`（gateway / workflow / processing-worker 三侧一致），agent-hub 通过 `AGENT_HUB_WORKFLOW_SERVICE_TOKEN` 使用同一值；processing-worker 还需能访问 `WORKFLOW_TARGET`（默认 `http://workflow-engine:8081`）以触发知识库绑定的向量化工作流。为空表示不做直连校验，仅限本机开发。
 - `/v1/call` 的 agent 分支始终可用（DAG `agent` 节点、自定义 SubAgent 依赖它）；tool 分支与 `GET /v1/tools` 需 `AGENT_HUB_TOOLS_ENABLED`。
 - 工具审批：Hub 返回 `202 + approval_id`，批准后带 `approval_id` 重试；DAG 审批经网关 `POST /v1/workflows/runs/{id}/approve|resume`（需 `workflow:run`），重复审批返回 409。
 - 审计查询：`GET /v1/audit?action=tool.call&decision=denied`（按 `x-tenant-id` 过滤）。

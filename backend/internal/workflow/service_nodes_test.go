@@ -33,6 +33,23 @@ func TestQueryStageNodeRunsSearchAndCarriesMeta(t *testing.T) {
 	}
 }
 
+func TestQueryStageNodePrefersRuntimeInput(t *testing.T) {
+	var seen QueryStageRequest
+	node := QueryStageNode{Search: func(_ context.Context, req QueryStageRequest) (map[string]any, error) {
+		seen = req
+		return map[string]any{}, nil
+	}}
+	ec := NewExecutionContext(map[string]any{"query": "live question", "kb_id": "kb-live"})
+	if _, err := node.Run(context.Background(), ec, map[string]any{
+		"query": "authored sample", "kb_id": "kb-authored",
+	}); err != nil {
+		t.Fatalf("query node: %v", err)
+	}
+	if seen.Query != "live question" || seen.KBID != "kb-live" {
+		t.Fatalf("runtime input did not win: %+v", seen)
+	}
+}
+
 func TestQueryStageNodeUsesQueryFromContext(t *testing.T) {
 	node := QueryStageNode{Search: func(_ context.Context, req QueryStageRequest) (map[string]any, error) {
 		if req.Query != "upstream question" {

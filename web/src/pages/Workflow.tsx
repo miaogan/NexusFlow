@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useOutletContext, useSearchParams } from "react-router-dom";
 import {
   ReactFlowProvider,
   addEdge,
@@ -11,10 +11,15 @@ import {
   type OnNodesChange,
 } from "reactflow";
 import {
+  bindWorkflow,
   createWorkflowDefinition,
   deleteWorkflowDefinition,
   duplicateWorkflowDefinition,
+  getWorkflowRun,
+  hasPermission,
+  listKnowledgeBases,
   listNodeTypes,
+  listWorkflowBindings,
   listWorkflowDefinitionVersions,
   listWorkflowDefinitions,
   listWorkflowRuns,
@@ -22,22 +27,27 @@ import {
   rollbackWorkflowDefinition,
   runDag,
   runSearch,
+  unbindWorkflow,
   unpublishWorkflowDefinition,
   updateWorkflowDefinition,
   validateDag,
 } from "../api/client";
+import type { LayoutContext } from "../components/Layout";
 import Inspector from "../components/Inspector";
 import Palette from "../components/Palette";
 import WorkflowCanvas from "../components/WorkflowCanvas";
 import { Button, PageHeader, Spinner, Tag } from "../components/ui";
 import type {
   Dag,
+  KnowledgeBase,
   PaletteItem,
   PipelineNode,
   PipelineNodeData,
   SearchResponse,
   Stage,
   ValidationResult,
+  WorkflowBinding,
+  WorkflowBindingPurpose,
   WorkflowDefinition,
   WorkflowDefinitionVersion,
   WorkflowRunState,
@@ -260,6 +270,7 @@ function statusLabel(definition: WorkflowDefinition | null): string {
 
 export default function Workflow() {
   const [searchParams] = useSearchParams();
+  const { kbID: activeKBID } = useOutletContext<LayoutContext>();
   const requestedDefinition = searchParams.get("definition");
   const [nodes, setNodes, onNodesChange] = useNodesState<PipelineNodeData>(DEMO_TEMPLATE.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(DEMO_TEMPLATE.edges);
@@ -289,6 +300,15 @@ export default function Workflow() {
 
   const [runs, setRuns] = useState<WorkflowRunState[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  const [selectedRun, setSelectedRun] = useState<WorkflowRunState | null>(null);
+  const [runDetailLoading, setRunDetailLoading] = useState(false);
+
+  const [bindings, setBindings] = useState<WorkflowBinding[]>([]);
+  const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
+  const [bindTarget, setBindTarget] = useState<WorkflowDefinition | null>(null);
+  const [bindPurpose, setBindPurpose] = useState<WorkflowBindingPurpose>("chat");
+  const [bindKB, setBindKB] = useState("");
+  const [bindingBusy, setBindingBusy] = useState(false);
 
   const [selected, setSelected] = useState<PipelineNode | null>(null);
   const [search, setSearch] = useState<SearchResponse | null>(null);
@@ -317,9 +337,100 @@ export default function Workflow() {
     window.setTimeout(() => setNotice(null), 2400);
   };
 
+  const refreshBindings = useCallback(async () => {
+    if (!hasPermission("workflow:run")) return;
+    try {
+      const res = await listWorkflowBindings();
+      setBindings(res.bindings);
+    } catch {
+      // Binding badges are best-effort; the dialog surfaces write errors.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshBindings();
+    if (hasPermission("kb:read")) {
+      listKnowledgeBases()
+        .then((res) => setKbs(res.knowledge_bases))
+        .catch(() => setKbs([]));
+    }
+  }, [refreshBindings]);
+
+  const bindingsFor = (definitionID: string) =>
+    bindings.filter((binding) => binding.definition_id === definitionID);
+
+  const kbLabel = (kbID: string) =>
+    kbs.find((kb) => kb.id === kbID)?.name ?? kbID;
+
+  const conflictBinding = bindTarget
+    ? bindings.find(
+        (binding) =>
+          binding.kb_id === bindKB &&
+          binding.purpose === bindPurpose &&
+          binding.definition_id !== bindTarget.id,
+      )
+    : undefined;
+
+  const openBindDialog = (definition: WorkflowDefinition) => {
+    setBindTarget(definition);
+    setBindPurpose("chat");
+    setBindKB(activeKBID || kbs[0]?.id || "default");
+  };
+
+  const submitBinding = async () => {
+    if (!bindTarget || bindingBusy || !bindKB.trim()) return;
+    setBindingBusy(true);
+    setError(null);
+    try {
+      await bindWorkflow({
+        kb_id: bindKB.trim(),
+        purpose: bindPurpose,
+        definition_id: bindTarget.id,
+      });
+      flash(`已应用为${bindPurpose === "chat" ? "问答" : "向量化"}工作流`);
+      await refreshBindings();
+    } catch (error_) {
+      setError(errMsg(error_));
+    } finally {
+      setBindingBusy(false);
+    }
+  };
+
+  const removeBinding = async (binding: WorkflowBinding) => {
+    if (bindingBusy) return;
+    setBindingBusy(true);
+    setError(null);
+    try {
+      await unbindWorkflow(binding.kb_id, binding.purpose);
+      flash("已解除绑定");
+      await refreshBindings();
+    } catch (error_) {
+      setError(errMsg(error_));
+    } finally {
+      setBindingBusy(false);
+    }
+  };
+
+  const openRunDetail = useCallback(async (runID: string) => {
+    if (!runID) {
+      setSelectedRun(null);
+      return;
+    }
+    setRunDetailLoading(true);
+    try {
+      setSelectedRun(await getWorkflowRun(runID));
+    } catch (error_) {
+      setSelectedRun(null);
+      setError(errMsg(error_));
+    } finally {
+      setRunDetailLoading(false);
+    }
+  }, []);
+
   const refreshRuns = useCallback(async (definitionID: string | null) => {
     if (!definitionID) {
       setRuns([]);
+      setSelectedRun(null);
       return;
     }
     setRunsLoading(true);
@@ -365,6 +476,8 @@ export default function Workflow() {
       setValidation(null);
       setValidationError(null);
       setRunOutput(null);
+      setSelectedRun(null);
+      setRunDetailLoading(false);
       setFitSignal((value) => value + 1);
       void refreshRuns(definition.id);
     },
@@ -379,6 +492,8 @@ export default function Workflow() {
       setValidation(null);
       setValidationError(null);
       setRunOutput(null);
+      setSelectedRun(null);
+      setRunDetailLoading(false);
       setFitSignal((value) => value + 1);
     },
     [setNodes, setEdges],
@@ -711,6 +826,7 @@ export default function Workflow() {
         }
       }
       flash(`已删除工作流「${definition.name}」`);
+      void refreshBindings();
     } catch (error_) {
       setError(errMsg(error_));
     }
@@ -977,6 +1093,19 @@ export default function Workflow() {
                           {definition.updated_at?.replace("T", " ").slice(5, 16)}
                         </span>
                       </div>
+                      {bindingsFor(definition.id).length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {bindingsFor(definition.id).map((binding) => (
+                            <span
+                              key={`${binding.kb_id}-${binding.purpose}`}
+                              title={`已应用于 ${kbLabel(binding.kb_id)}`}
+                              className="rounded bg-sky-500/10 px-1 py-0.5 text-[9px] text-sky-300"
+                            >
+                              {binding.purpose === "chat" ? "问答" : "向量化"} · {kbLabel(binding.kb_id)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {active && (
                         <div
                           className="mt-1.5 flex flex-wrap gap-1"
@@ -1006,6 +1135,15 @@ export default function Workflow() {
                           >
                             导出
                           </button>
+                          {definition.status === "published" && (
+                            <button
+                              type="button"
+                              onClick={() => openBindDialog(definition)}
+                              className="rounded px-1.5 py-0.5 text-[9px] text-sky-300 hover:bg-sky-500/10"
+                            >
+                              应用
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void openVersions(definition)}
@@ -1096,6 +1234,9 @@ export default function Workflow() {
             runOutput={runOutput}
             runs={runs}
             runsLoading={runsLoading}
+            selectedRun={selectedRun}
+            runDetailLoading={runDetailLoading}
+            onSelectRun={(id) => void openRunDetail(id)}
             readOnly={published}
             onApplyConfig={handleApplyConfig}
           />
@@ -1204,6 +1345,134 @@ export default function Workflow() {
               </Button>
               <Button onClick={() => void submitRename()} disabled={publishing || !renameName.trim()}>
                 {publishing ? "保存中…" : "保存"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bindTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !bindingBusy && setBindTarget(null)}
+        >
+          <div
+            className="panel flex max-h-[86vh] w-full max-w-lg flex-col p-5"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="panel-title">应用工作流 · {bindTarget.name}</h3>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  问答：每次提问前执行一次并注入上下文；向量化：文件索引完成后自动触发。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBindTarget(null)}
+                disabled={bindingBusy}
+                className="rounded px-2 py-0.5 text-xs text-slate-400 hover:bg-white/5 hover:text-slate-200 disabled:opacity-40"
+              >
+                关闭
+              </button>
+            </div>
+
+            <div className="mb-3">
+              <p className="mb-1.5 text-[10px] uppercase tracking-wider text-slate-500">
+                当前绑定
+              </p>
+              {bindingsFor(bindTarget.id).length === 0 ? (
+                <p className="text-[11px] text-slate-500">尚未应用到任何知识库。</p>
+              ) : (
+                <ul className="space-y-1">
+                  {bindingsFor(bindTarget.id).map((binding) => (
+                    <li
+                      key={`${binding.kb_id}-${binding.purpose}`}
+                      className="flex items-center justify-between gap-2 rounded border border-white/5 bg-white/[0.02] px-2 py-1 text-[11px]"
+                    >
+                      <span className="min-w-0 truncate text-slate-300">
+                        {binding.purpose === "chat" ? "问答" : "向量化"} · {kbLabel(binding.kb_id)}
+                        {binding.definition_status === "published" ? "" : "（未发布，已暂停生效）"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void removeBinding(binding)}
+                        disabled={bindingBusy}
+                        className="shrink-0 text-[10px] text-rose-300 hover:underline disabled:opacity-40"
+                      >
+                        解除
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div>
+                <p className="mb-1.5 text-[10px] uppercase tracking-wider text-slate-500">用途</p>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      ["chat", "问答"],
+                      ["ingest", "向量化"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setBindPurpose(value)}
+                      className={`rounded-md border px-3 py-1.5 text-[11px] transition ${
+                        bindPurpose === value
+                          ? "border-accent/40 bg-accent/10 text-accent"
+                          : "border-white/10 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block">
+                <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">
+                  知识库
+                </span>
+                {kbs.length > 0 ? (
+                  <select
+                    value={bindKB}
+                    onChange={(event) => setBindKB(event.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-ink-950 px-3 py-2 text-xs text-slate-200 outline-none focus:border-accent/40"
+                  >
+                    {kbs.map((kb) => (
+                      <option key={kb.id} value={kb.id}>
+                        {kb.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={bindKB}
+                    onChange={(event) => setBindKB(event.target.value)}
+                    placeholder="知识库 ID"
+                    className="w-full rounded-lg border border-white/10 bg-ink-950 px-3 py-2 text-xs text-slate-200 outline-none focus:border-accent/40"
+                  />
+                )}
+              </label>
+
+              {conflictBinding && (
+                <p className="text-[10px] text-amber-300">
+                  该知识库的此用途当前绑定了「{conflictBinding.definition_name ?? conflictBinding.definition_id}
+                  」，保存后将替换为当前工作流。
+                </p>
+              )}
+
+              <Button
+                onClick={() => void submitBinding()}
+                disabled={bindingBusy || !bindKB.trim()}
+                className="w-full"
+              >
+                {bindingBusy ? "保存中…" : "应用"}
               </Button>
             </div>
           </div>

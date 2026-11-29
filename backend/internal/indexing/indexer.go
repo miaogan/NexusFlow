@@ -36,6 +36,16 @@ type parsedEvent struct {
 	Markdown string `json:"markdown"`
 }
 
+// AfterIndexInput describes a task that finished indexing. The hook runs after
+// the task is COMPLETED so bound workflows can react to fresh content.
+type AfterIndexInput struct {
+	TenantID string
+	KBID     string
+	TaskID   string
+	FileName string
+	Chunks   int
+}
+
 // Indexer turns parsed markdown into searchable chunks and advances the task
 // state machine through CHUNKED → EMBEDDED → INDEXED → COMPLETED.
 type Indexer struct {
@@ -44,6 +54,8 @@ type Indexer struct {
 	logger  *slog.Logger
 	// events publishes index/task lifecycle webhooks. Optional.
 	events webhook.Publisher
+	// afterIndex triggers the knowledge base's bound ingest workflow.
+	afterIndex func(context.Context, AfterIndexInput)
 }
 
 // Option configures optional Indexer collaborators.
@@ -54,6 +66,15 @@ func WithEventPublisher(publisher webhook.Publisher) Option {
 	return func(idx *Indexer) {
 		if publisher != nil {
 			idx.events = publisher
+		}
+	}
+}
+
+// WithAfterIndex runs a hook in the background once indexing completes.
+func WithAfterIndex(hook func(context.Context, AfterIndexInput)) Option {
+	return func(idx *Indexer) {
+		if hook != nil {
+			idx.afterIndex = hook
 		}
 	}
 }
@@ -164,7 +185,31 @@ func (idx *Indexer) Handle(ctx context.Context, msg queue.Message) error {
 	}
 	idx.emit(task, webhook.EventIndexCompleted, payload)
 	idx.emit(task, webhook.EventTaskCompleted, payload)
+	idx.triggerAfterIndex(task, n)
 	return nil
+}
+
+// triggerAfterIndex dispatches the post-index hook without blocking the queue
+// consumer. A panicking hook is logged instead of crashing the worker.
+func (idx *Indexer) triggerAfterIndex(task state.Task, chunks int) {
+	if idx.afterIndex == nil {
+		return
+	}
+	input := AfterIndexInput{
+		TenantID: task.TenantID,
+		KBID:     task.Metadata["kb_id"],
+		TaskID:   task.ID,
+		FileName: task.Metadata["file_name"],
+		Chunks:   chunks,
+	}
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				idx.logger.Warn("after-index hook panicked", "task_id", task.ID, "panic", recovered)
+			}
+		}()
+		idx.afterIndex(context.Background(), input)
+	}()
 }
 
 // emit publishes a task lifecycle event without blocking indexing.

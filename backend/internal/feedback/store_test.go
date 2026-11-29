@@ -55,6 +55,21 @@ func TestMemoryStoreFiltersByRatingAndTenant(t *testing.T) {
 	}
 }
 
+func TestMemoryStoreFiltersCorrectedAnswers(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	_ = mustUpsert(t, store, Entry{TenantID: "t1", UserID: "u1", SubjectID: "a", Name: "user.rating", Rating: -1, CorrectedAnswer: "fixed"})
+	_ = mustUpsert(t, store, Entry{TenantID: "t1", UserID: "u1", SubjectID: "b", Name: "user.rating", Rating: -1, CorrectedAnswer: "  "})
+
+	items, err := store.List(ctx, Filter{TenantID: "t1", CorrectedOnly: true})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(items) != 1 || items[0].SubjectID != "a" {
+		t.Fatalf("unexpected corrected entries: %+v", items)
+	}
+}
+
 func mustUpsert(t *testing.T, store Store, e Entry) Entry {
 	t.Helper()
 	out, err := store.Upsert(context.Background(), e)
