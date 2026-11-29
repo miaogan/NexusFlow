@@ -19,6 +19,7 @@ import {
   PageHeader,
   Pager,
   ProgressBar,
+  Select,
   Spinner,
   StatePill,
   Tag,
@@ -195,18 +196,18 @@ export default function Files() {
         {canPickWorkflow && (
           <div className="mb-3 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
             <span>处理工作流</span>
-            <select
+            <Select
               value={workflowID}
-              onChange={(e) => setWorkflowID(e.target.value)}
-              className="max-w-72 rounded-lg border border-white/10 bg-ink-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-accent/40"
-            >
-              <option value="">默认流水线（队列解析 / 索引）</option>
-              {workflows.map((definition) => (
-                <option key={definition.id} value={definition.id}>
-                  {definition.name} v{definition.version}
-                </option>
-              ))}
-            </select>
+              onChange={setWorkflowID}
+              className="max-w-72"
+              options={[
+                { value: "", label: "默认流水线（队列解析 / 索引）" },
+                ...workflows.map((definition) => ({
+                  value: definition.id,
+                  label: `${definition.name} v${definition.version}`,
+                })),
+              ]}
+            />
             <span>
               {workflowID
                 ? "所选工作流将接管本次上传的解析与索引"

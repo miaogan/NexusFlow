@@ -22,6 +22,45 @@ body {
   @apply rounded-2xl border border-white/5 bg-ink-900/70 backdrop-blur;
 }
 
+/* Native <select>: replace the OS arrow with a console-styled chevron so every
+   dropdown matches the dark theme instead of looking like a browser default. */
+select:not([multiple]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  background-size: 13px 13px;
+  padding-right: 1.9rem;
+  cursor: pointer;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+select:not([multiple]):hover:not(:disabled) {
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+select:not([multiple]):focus-visible {
+  outline: none;
+  border-color: rgba(56, 232, 198, 0.5);
+  box-shadow: 0 0 0 2px rgba(56, 232, 198, 0.12);
+}
+
+select:not([multiple]):disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* The popup list is rendered by the OS; these keep it legible in dark mode. */
+select option {
+  background-color: #0b1220;
+  color: #e2e8f0;
+}
+
+select option:disabled {
+  color: #64748b;
+}
+
 .panel-title {
   @apply text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400;
 }

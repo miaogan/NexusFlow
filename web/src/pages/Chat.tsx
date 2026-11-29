@@ -17,7 +17,7 @@ import type {
   WorkflowDefinition,
 } from "../types";
 import MediaGallery, { parseImageUrls } from "../components/MediaGallery";
-import { Button, EmptyState, PageHeader, Spinner } from "../components/ui";
+import { Button, EmptyState, PageHeader, Select, Spinner } from "../components/ui";
 
 type Phase = "idle" | "intent" | "retrieve" | "generate" | "done";
 
@@ -651,22 +651,22 @@ export default function Chat() {
             <div className="border-t border-white/5 px-3 pt-2.5">
               <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
                 <span>会话工作流</span>
-                <select
+                <Select
                   value={workflowID}
-                  onChange={(e) => setWorkflowID(e.target.value)}
+                  onChange={setWorkflowID}
                   disabled={workflowLocked || sending}
-                  className="max-w-64 rounded-lg border border-white/10 bg-ink-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-accent/40 disabled:opacity-60"
-                >
-                  <option value="">不使用（默认 RAG）</option>
-                  {workflows.map((definition) => (
-                    <option key={definition.id} value={definition.id}>
-                      {definition.name} v{definition.version}
-                    </option>
-                  ))}
-                  {workflowID && !workflows.some((item) => item.id === workflowID) && (
-                    <option value={workflowID}>已选工作流（不可用或未发布）</option>
-                  )}
-                </select>
+                  className="max-w-64"
+                  options={[
+                    { value: "", label: "不使用（默认 RAG）" },
+                    ...workflows.map((definition) => ({
+                      value: definition.id,
+                      label: `${definition.name} v${definition.version}`,
+                    })),
+                    ...(workflowID && !workflows.some((item) => item.id === workflowID)
+                      ? [{ value: workflowID, label: "已选工作流（不可用或未发布）" }]
+                      : []),
+                  ]}
+                />
                 <span>
                   {workflowLocked
                     ? "已固定到本会话；新建对话可更换"

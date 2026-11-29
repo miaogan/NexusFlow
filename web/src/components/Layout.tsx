@@ -19,7 +19,7 @@ import {
 } from "../api/client";
 import type { KnowledgeBase, KnowledgeBasePermission, MeInfo } from "../types";
 import { KB_ROLE_LABELS } from "../types";
-import { Button, Spinner } from "./ui";
+import { Button, Select, Spinner } from "./ui";
 
 type NavItem = { to: string; label: string; end?: boolean };
 
@@ -276,19 +276,17 @@ export default function Layout() {
             {canReadKB && (
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] text-slate-500">知识库</span>
-                <select
+                <Select
                   value={kbID}
-                  onChange={(e) => switchKB(e.target.value)}
+                  onChange={switchKB}
                   title={activeKB?.description || undefined}
-                  className="max-w-40 rounded-lg border border-white/10 bg-ink-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-accent/40"
-                >
-                  {kbs.length === 0 && <option value="default">默认知识库</option>}
-                  {kbs.map((kb) => (
-                    <option key={kb.id} value={kb.id}>
-                      {kb.name}
-                    </option>
-                  ))}
-                </select>
+                  className="max-w-40"
+                  options={
+                    kbs.length === 0
+                      ? [{ value: "default", label: "默认知识库" }]
+                      : kbs.map((kb) => ({ value: kb.id, label: kb.name }))
+                  }
+                />
                 {activeKB?.role && (
                   <span className="rounded bg-white/5 px-1.5 py-0.5 text-[9px] text-slate-400">
                     {KB_ROLE_LABELS[activeKB.role] ?? activeKB.role}

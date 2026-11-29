@@ -919,7 +919,14 @@ export default function Workflow() {
         description={`${currentName || "未命名工作流"} · 拖拽节点、连线编排 DAG，校验后试运行`}
         actions={
           <>
-            {dirty && <span className="text-[10px] text-amber-300">未保存</span>}
+            <span
+              className={`w-10 text-[10px] text-amber-300 transition-opacity ${
+                dirty ? "opacity-100" : "opacity-0"
+              }`}
+              aria-hidden={!dirty}
+            >
+              未保存
+            </span>
             <Button variant="ghost" onClick={handleExport}>导出 DAG</Button>
             <Button variant="ghost" onClick={handleBeautify} disabled={published}>一键美化</Button>
             <Button variant="subtle" onClick={() => void handleSave()} disabled={saving || busy}>
@@ -930,8 +937,27 @@ export default function Workflow() {
         }
       />
 
-      {error && <div className="panel mb-3 p-3 text-xs text-rose-300">{error}</div>}
-      {notice && <div className="panel mb-3 p-3 text-xs text-emerald-300">{notice}</div>}
+      {/* Toasts float above the canvas so showing/hiding them never shifts layout. */}
+      <div className="pointer-events-none fixed bottom-6 left-1/2 z-[100] flex w-[min(92vw,560px)] -translate-x-1/2 flex-col-reverse gap-2">
+        {error && (
+          <div className="pointer-events-auto flex items-start gap-2 rounded-xl border border-rose-500/30 bg-ink-900/95 px-3 py-2 text-xs text-rose-200 shadow-xl shadow-black/40 backdrop-blur">
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="关闭提示"
+              className="shrink-0 rounded p-0.5 text-rose-300/70 transition hover:bg-white/5 hover:text-rose-200"
+            >
+              ×
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="pointer-events-auto flex items-start gap-2 rounded-xl border border-emerald-500/25 bg-ink-900/95 px-3 py-2 text-xs text-emerald-200 shadow-xl shadow-black/40 backdrop-blur">
+            <span className="min-w-0 flex-1 break-words">{notice}</span>
+          </div>
+        )}
+      </div>
 
       <div className="grid h-[calc(100vh-190px)] grid-cols-1 gap-4 lg:grid-cols-[240px_minmax(0,1fr)_330px]">
         <div className="hidden min-h-0 flex-col gap-4 lg:flex">
