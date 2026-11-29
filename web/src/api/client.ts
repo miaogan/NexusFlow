@@ -32,6 +32,7 @@ import type {
   SubAgentCallResult,
   SubAgentInput,
   SubAgentRecord,
+  SubAgentRun,
   TaskDetail,
   TaskListResponse,
   ToolApproval,
@@ -375,12 +376,14 @@ export interface ChatToolEvent {
 }
 
 export interface ChatStreamHandlers {
-  onStage?: (stage: string, status: string, count?: number) => void;
+  onStage?: (stage: string, status: string, count?: number, detail?: string) => void;
   onIntent?: (intent: IntentInfo) => void;
   onSources?: (citations: Citation[]) => void;
   onToken?: (text: string) => void;
   onToolCall?: (event: ChatToolEvent) => void;
   onToolResult?: (event: ChatToolEvent) => void;
+  /** One SubAgent (skill) run finished; persisted for the trajectory catalog. */
+  onSubagent?: (run: SubAgentRun) => void;
   onApproval?: (tool: string, approvalId: string) => void;
   onDone?: (res: ChatResponse) => void;
   onError?: (message: string) => void;
@@ -455,6 +458,11 @@ export async function chatStream(
                 String(event.stage ?? ""),
                 String(event.status ?? ""),
                 typeof event.count === "number" ? event.count : undefined,
+                typeof event.skill === "string"
+                  ? event.skill
+                  : typeof event.turns === "number"
+                    ? `回合 ${event.turns}`
+                    : undefined,
               );
               break;
             case "intent":
@@ -478,6 +486,11 @@ export async function chatStream(
                 ok: Boolean(event.ok),
                 result: event.result,
               });
+              break;
+            case "subagent":
+              if (event.subagent) {
+                handlers.onSubagent?.(event.subagent as unknown as SubAgentRun);
+              }
               break;
             case "approval_required":
               handlers.onApproval?.(

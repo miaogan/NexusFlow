@@ -44,6 +44,7 @@ class ConversationStore(Protocol):
         role: str,
         content: str,
         citations: list[dict[str, Any]],
+        usage: dict[str, int] | None = None,
     ) -> dict[str, Any]: ...
 
     def set_summary(
@@ -58,6 +59,26 @@ class ConversationStore(Protocol):
         offset: int,
         kb_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]: ...
+
+    def record_subagent(
+        self,
+        conversation_id: str,
+        message_id: str,
+        skill: str,
+        agent: str,
+        status: str,
+        started_at: str,
+        ended_at: str | None,
+        duration_ms: int,
+        usage: dict[str, int] | None = None,
+        error: str = "",
+        mode: str = "skill",
+        depth: int = 1,
+        detail: str = "",
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]: ...
+
+    def list_subagents(self, conversation_id: str) -> list[dict[str, Any]]: ...
 
 
 def _new_conversation(
@@ -83,18 +104,63 @@ def _new_conversation(
         # leading messages already folded into it.
         "summary": "",
         "summary_count": 0,
+        # SubAgent (skill) runs spawned by this conversation's turns.
+        "subagents": [],
     }
 
 
 def _new_message(
-    role: str, content: str, citations: list[dict[str, Any]]
+    role: str,
+    content: str,
+    citations: list[dict[str, Any]],
+    usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": uuid.uuid4().hex,
         "role": role,
         "content": content,
         "citations": citations,
+        # Real token usage reported by the LLM; empty for user turns.
+        "usage": usage or {},
         "created_at": _now(),
+    }
+
+
+def _new_subagent(
+    conversation_id: str,
+    message_id: str,
+    skill: str,
+    agent: str,
+    status: str,
+    started_at: str,
+    ended_at: str | None,
+    duration_ms: int,
+    usage: dict[str, int] | None,
+    error: str,
+    mode: str,
+    depth: int,
+    detail: str,
+    steps: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    usage = usage or {}
+    return {
+        "id": uuid.uuid4().hex,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "skill": skill,
+        "agent": agent,
+        "status": status,
+        "mode": mode,
+        "depth": depth,
+        "started_at": started_at,
+        "ended_at": ended_at,
+        "duration_ms": duration_ms,
+        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+        "error": error,
+        "detail": detail,
+        "steps": list(steps or []),
     }
 
 
@@ -146,8 +212,9 @@ class InMemoryConversationStore:
         role: str,
         content: str,
         citations: list[dict[str, Any]],
+        usage: dict[str, int] | None = None,
     ) -> dict[str, Any]:
-        msg = _new_message(role, content, citations)
+        msg = _new_message(role, content, citations, usage)
         with self._lock:
             conv = self._conversations[conversation_id]
             conv["messages"].append(msg)
@@ -187,6 +254,55 @@ class InMemoryConversationStore:
                 {**_summary(c), "message_count": len(c["messages"])} for c in page
             ]
         return items, total
+
+    def record_subagent(
+        self,
+        conversation_id: str,
+        message_id: str,
+        skill: str,
+        agent: str,
+        status: str,
+        started_at: str,
+        ended_at: str | None,
+        duration_ms: int,
+        usage: dict[str, int] | None = None,
+        error: str = "",
+        mode: str = "skill",
+        depth: int = 1,
+        detail: str = "",
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        record = _new_subagent(
+            conversation_id,
+            message_id,
+            skill,
+            agent,
+            status,
+            started_at,
+            ended_at,
+            duration_ms,
+            usage,
+            error,
+            mode,
+            depth,
+            detail,
+            steps,
+        )
+        with self._lock:
+            conv = self._conversations.get(conversation_id)
+            if conv is None:
+                return dict(record)
+            conv.setdefault("subagents", []).append(record)
+        return dict(record)
+
+    def list_subagents(self, conversation_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conv = self._conversations.get(conversation_id)
+            if conv is None:
+                return []
+            rows = [dict(item) for item in conv.get("subagents", [])]
+        rows.sort(key=lambda item: (item.get("started_at") or "", item["id"]))
+        return rows
 
 
 class PostgresConversationStore:
@@ -259,14 +375,58 @@ class PostgresConversationStore:
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
                     citations JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    usage JSONB NOT NULL DEFAULT '{}'::jsonb,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
                 """
+            )
+            # Token usage was added after the first release; keep old rows valid.
+            conn.execute(
+                "ALTER TABLE rag_messages "
+                "ADD COLUMN IF NOT EXISTS usage JSONB NOT NULL DEFAULT '{}'::jsonb"
             )
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS rag_messages_conversation_idx
                 ON rag_messages (conversation_id, created_at)
+                """
+            )
+            # SubAgent (skill) lineage per answer, so the console can replay the
+            # agent tree of historical conversations.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rag_subagents (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL
+                        REFERENCES rag_conversations(id) ON DELETE CASCADE,
+                    message_id TEXT NOT NULL DEFAULT '',
+                    skill TEXT NOT NULL,
+                    agent TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'done',
+                    mode TEXT NOT NULL DEFAULT 'skill',
+                    depth INTEGER NOT NULL DEFAULT 1,
+                    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    ended_at TIMESTAMPTZ,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    error TEXT NOT NULL DEFAULT '',
+                    detail TEXT NOT NULL DEFAULT '',
+                    steps JSONB NOT NULL DEFAULT '[]'::jsonb
+                )
+                """
+            )
+            # SubAgent self-reported internal steps (loop / tool calls); old
+            # databases created before this column existed degrade to [].
+            conn.execute(
+                "ALTER TABLE rag_subagents "
+                "ADD COLUMN IF NOT EXISTS steps JSONB NOT NULL DEFAULT '[]'::jsonb"
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS rag_subagents_conversation_idx
+                ON rag_subagents (conversation_id, started_at)
                 """
             )
 
@@ -308,7 +468,7 @@ class PostgresConversationStore:
                 return None
             rows = conn.execute(
                 """
-                SELECT id, role, content, citations, created_at
+                SELECT id, role, content, citations, usage, created_at
                 FROM rag_messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC
@@ -330,6 +490,7 @@ class PostgresConversationStore:
         role: str,
         content: str,
         citations: list[dict[str, Any]],
+        usage: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         from psycopg.types.json import Jsonb
 
@@ -337,11 +498,19 @@ class PostgresConversationStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                INSERT INTO rag_messages (id, conversation_id, role, content, citations)
-                VALUES (%s, %s, %s, %s, %s)
-                RETURNING id, role, content, citations, created_at
+                INSERT INTO rag_messages
+                    (id, conversation_id, role, content, citations, usage)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id, role, content, citations, usage, created_at
                 """,
-                (msg_id, conversation_id, role, content, Jsonb(citations)),
+                (
+                    msg_id,
+                    conversation_id,
+                    role,
+                    content,
+                    Jsonb(citations),
+                    Jsonb(usage or {}),
+                ),
             ).fetchone()
             conn.execute(
                 "UPDATE rag_conversations SET updated_at = now() WHERE id = %s",
@@ -396,6 +565,77 @@ class PostgresConversationStore:
             total
         )
 
+    def record_subagent(
+        self,
+        conversation_id: str,
+        message_id: str,
+        skill: str,
+        agent: str,
+        status: str,
+        started_at: str,
+        ended_at: str | None,
+        duration_ms: int,
+        usage: dict[str, int] | None = None,
+        error: str = "",
+        mode: str = "skill",
+        depth: int = 1,
+        detail: str = "",
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        from psycopg.types.json import Jsonb
+
+        usage = usage or {}
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO rag_subagents
+                    (id, conversation_id, message_id, skill, agent, status, mode,
+                     depth, started_at, ended_at, duration_ms, prompt_tokens,
+                     completion_tokens, total_tokens, error, detail, steps)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, conversation_id, message_id, skill, agent, status,
+                          mode, depth, started_at, ended_at, duration_ms,
+                          prompt_tokens, completion_tokens, total_tokens, error, detail,
+                          steps
+                """,
+                (
+                    uuid.uuid4().hex,
+                    conversation_id,
+                    message_id,
+                    skill,
+                    agent,
+                    status,
+                    mode,
+                    depth,
+                    started_at,
+                    ended_at,
+                    duration_ms,
+                    int(usage.get("prompt_tokens") or 0),
+                    int(usage.get("completion_tokens") or 0),
+                    int(usage.get("total_tokens") or 0),
+                    error,
+                    detail,
+                    Jsonb(list(steps or [])),
+                ),
+            ).fetchone()
+        return _subagent_row(row)
+
+    def list_subagents(self, conversation_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, conversation_id, message_id, skill, agent, status,
+                       mode, depth, started_at, ended_at, duration_ms,
+                       prompt_tokens, completion_tokens, total_tokens, error, detail,
+                       steps
+                FROM rag_subagents
+                WHERE conversation_id = %s
+                ORDER BY started_at ASC, id ASC
+                """,
+                (conversation_id,),
+            ).fetchall()
+        return [_subagent_row(r) for r in rows]
+
 
 def _row(row: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -409,10 +649,34 @@ def _row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _message_row(row: dict[str, Any]) -> dict[str, Any]:
+    usage = row.get("usage") or {}
     return {
         "id": row["id"],
         "role": row["role"],
         "content": row["content"],
         "citations": row.get("citations") or [],
+        "usage": usage if usage else None,
         "created_at": _iso(row["created_at"]),
+    }
+
+
+def _subagent_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "message_id": row.get("message_id") or "",
+        "skill": row["skill"],
+        "agent": row.get("agent") or "",
+        "status": row.get("status") or "done",
+        "mode": row.get("mode") or "skill",
+        "depth": int(row.get("depth") or 1),
+        "started_at": _iso(row["started_at"]),
+        "ended_at": _iso(row["ended_at"]) if row.get("ended_at") else None,
+        "duration_ms": int(row.get("duration_ms") or 0),
+        "prompt_tokens": int(row.get("prompt_tokens") or 0),
+        "completion_tokens": int(row.get("completion_tokens") or 0),
+        "total_tokens": int(row.get("total_tokens") or 0),
+        "error": row.get("error") or "",
+        "detail": row.get("detail") or "",
+        "steps": list(row.get("steps") or []),
     }

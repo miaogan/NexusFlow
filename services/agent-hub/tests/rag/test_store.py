@@ -50,6 +50,46 @@ def test_list_paginates_newest_first() -> None:
     assert len(rest) == 1
 
 
+def test_append_persists_assistant_usage() -> None:
+    store = InMemoryConversationStore()
+    conv = store.create("t1", "u1", "question")
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+    msg = store.append(conv["id"], "assistant", "answer", [], usage)
+    assert msg["usage"]["total_tokens"] == 15
+
+    detail = store.get("t1", "u1", conv["id"])
+    assert detail is not None
+    assert detail["messages"][0]["usage"]["prompt_tokens"] == 10
+
+
+def test_subagent_runs_are_recorded_and_listed() -> None:
+    store = InMemoryConversationStore()
+    conv = store.create("t1", "u1", "question")
+    msg = store.append(conv["id"], "assistant", "answer", [])
+
+    run = store.record_subagent(
+        conv["id"],
+        msg["id"],
+        "translate",
+        "translator",
+        "done",
+        "2026-01-01T00:00:00+00:00",
+        "2026-01-01T00:00:01+00:00",
+        1000,
+        {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+    )
+    assert run["id"]
+    assert run["message_id"] == msg["id"]
+    assert run["total_tokens"] == 7
+
+    rows = store.list_subagents(conv["id"])
+    assert [row["skill"] for row in rows] == ["translate"]
+    assert rows[0]["agent"] == "translator"
+    # Unknown conversations simply have no lineage.
+    assert store.list_subagents("missing") == []
+
+
 def test_list_filters_by_knowledge_base() -> None:
     store = InMemoryConversationStore()
     kb_a = store.create("t1", "u1", "question a", "kb-a")

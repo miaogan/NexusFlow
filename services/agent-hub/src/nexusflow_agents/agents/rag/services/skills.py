@@ -54,11 +54,23 @@ class SkillRouter:
 
     @staticmethod
     def answer(data: dict[str, Any]) -> str:
-        """Normalizes a SubAgent response into answer text."""
+        """Normalizes a SubAgent response into answer text.
+
+        ``steps`` / ``tool_calls`` are debug metadata for the console, not part
+        of the answer, so they are stripped before serializing structured output.
+        """
         for key in ("answer", "output", "text", "result"):
             value = data.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
-            if isinstance(value, (dict, list)) and value:
+            if isinstance(value, dict) and value:
+                visible = {
+                    item: val
+                    for item, val in value.items()
+                    if item not in {"steps", "tool_calls", "rounds"}
+                }
+                if visible:
+                    return json.dumps(visible, ensure_ascii=False)
+            if isinstance(value, list) and value:
                 return json.dumps(value, ensure_ascii=False)
         return json.dumps(data, ensure_ascii=False)

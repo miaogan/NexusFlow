@@ -1,3 +1,5 @@
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -73,9 +75,36 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list[Citation] = Field(default_factory=list)
+    # Real token usage of an assistant turn; None for user turns or old rows.
+    usage: ChatUsage | None = None
     created_at: str
+
+
+class SubAgentRun(BaseModel):
+    """One SubAgent (skill) invocation spawned while answering a message."""
+
+    id: str
+    conversation_id: str
+    message_id: str = ""
+    skill: str
+    agent: str = ""
+    # running | done | error | degraded
+    status: str = "done"
+    mode: str = "skill"
+    depth: int = 1
+    started_at: str
+    ended_at: str | None = None
+    duration_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    error: str = ""
+    detail: str = ""
+    # Steps the SubAgent reported for its own run (internal loop / tool calls).
+    steps: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ConversationDetail(BaseModel):
     conversation: ConversationSummary
     messages: list[MessageOut] = Field(default_factory=list)
+    subagents: list[SubAgentRun] = Field(default_factory=list)

@@ -238,12 +238,54 @@ export interface ChatMessage {
   trace_id?: string;
   intent?: string;
   query?: string;
+  /** Real token usage of an assistant turn, persisted with the message. */
+  usage?: ChatUsage;
   created_at: string;
+}
+
+/** One internal step a SubAgent reported for its own run (loop / tool call). */
+export interface SubAgentStep {
+  key: string;
+  label: string;
+  /** step | tool */
+  kind: string;
+  /** done | running | error | skipped */
+  status: string;
+  detail?: string;
+  duration_ms?: number;
+  /** 内部循环轮次（从 1 开始），同轮步骤并排展示。 */
+  round?: number;
+  tool?: { name: string; args: Record<string, unknown>; result: string };
+}
+
+/** One SubAgent (skill) invocation spawned while answering a message. */
+export interface SubAgentRun {
+  id: string;
+  conversation_id: string;
+  /** Assistant message this spawn belongs to; empty when not attached. */
+  message_id: string;
+  skill: string;
+  agent: string;
+  /** running | done | error | degraded */
+  status: string;
+  mode: string;
+  depth: number;
+  started_at: string;
+  ended_at?: string | null;
+  duration_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  error: string;
+  detail: string;
+  /** Internal steps (tool calls etc.) the SubAgent reported. */
+  steps?: SubAgentStep[];
 }
 
 export interface ConversationDetail {
   conversation: ConversationSummary;
   messages: ChatMessage[];
+  subagents?: SubAgentRun[];
 }
 
 // ---------- Identity / auth ----------

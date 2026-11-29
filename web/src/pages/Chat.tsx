@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { useOutletContext } from "react-router-dom";
 import {
   chatStream,
@@ -13,22 +22,24 @@ import type {
   ChatMessage,
   Citation,
   ConversationSummary,
+  SubAgentRun,
   WorkflowDefinition,
 } from "../types";
 import MediaGallery, { parseImageUrls } from "../components/MediaGallery";
+import ContextStats from "../components/ContextStats";
 import TrajectoryView from "../components/TrajectoryView";
 import {
   INTENT_LABELS,
   STAGE_LABELS,
   formatMs,
   previewValue,
+  reconstructedTrace,
   withStep,
   type RunTrace,
 } from "../components/trajectory";
 import { Button, EmptyState, PageHeader, Select, Spinner } from "../components/ui";
 
 type Phase = "idle" | "intent" | "retrieve" | "generate" | "done";
-type ChatView = "chat" | "trajectory";
 const STREAMING_ID = "__streaming__";
 
 function citationAnchor(messageId: string, index: number): string {
@@ -37,6 +48,71 @@ function citationAnchor(messageId: string, index: number): string {
 
 function panelCitationAnchor(messageId: string, index: number): string {
   return `panel-cite-${messageId}-${index}`;
+}
+
+/** 1.2k 风格的紧凑 token 数，供底部状态条使用。 */
+function compactTokenCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
+
+function subagentStatusLabel(status: string): string {
+  switch (status) {
+    case "running":
+      return "进行中";
+    case "degraded":
+      return "已回退";
+    case "error":
+      return "失败";
+    default:
+      return "已完成";
+  }
+}
+
+function IconSubAgent({ className = "h-3 w-3" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      className={className}
+    >
+      <circle cx="12" cy="5" r="2" />
+      <circle cx="6" cy="19" r="2" />
+      <circle cx="18" cy="19" r="2" />
+      <path d="M12 7v4M12 11H6v6M12 11h6v6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconTrace({ className = "h-3 w-3" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      className={className}
+    >
+      <path d="M4 7h16M4 12h10M4 17h6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconStats({ className = "h-3 w-3" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      className={className}
+    >
+      <path d="M5 19V9M12 19V5M19 19v-7" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 /** Renders [n] markers in the answer as buttons that focus the source card. */
@@ -149,8 +225,47 @@ export default function Chat() {
   const [stageMessageId, setStageMessageId] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
-  const [view, setView] = useState<ChatView>("chat");
+  // 运行轨迹作为对话区底部面板，上下文统计作为右侧可切换的侧栏标签。
+  const [trajectoryOpen, setTrajectoryOpen] = useState(false);
+  const [rightTab, setRightTab] = useState<"sources" | "context">("sources");
+  // 窄屏下右侧栏按需浮出。宽屏（xl）常驻，无需此开关。
+  const [panelOpen, setPanelOpen] = useState(false);
+  // 轨迹坞高度：null 用默认 30vh，拖拽后为像素值，expanded 时占满剩余空间。
+  const [dockHeight, setDockHeight] = useState<number | null>(null);
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const dockRef = useRef<HTMLElement | null>(null);
+
+  const dockStyle: CSSProperties | undefined = dockExpanded
+    ? undefined
+    : dockHeight
+      ? { height: dockHeight }
+      : { height: "30vh", minHeight: 190, maxHeight: 360 };
+
+  const startDockResize = (event: ReactMouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const element = dockRef.current;
+    if (!element) return;
+    const startY = event.clientY;
+    const startHeight = element.getBoundingClientRect().height;
+    setDockExpanded(false);
+    const move = (moveEvent: MouseEvent) => {
+      const next = startHeight + (startY - moveEvent.clientY);
+      setDockHeight(
+        Math.min(Math.max(next, 150), Math.round(window.innerHeight * 0.8)),
+      );
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
   const [traces, setTraces] = useState<Record<string, RunTrace>>({});
+  // SubAgent lineage per assistant message, restored from history or streamed
+  // live; drives the header catalog and the per-message entry point.
+  const [subagents, setSubagents] = useState<Record<string, SubAgentRun[]>>({});
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [feedback, setFeedback] = useState<Record<string, number>>({});
   // Tracks which message is showing the "corrected answer" editor and which
   // messages already received a correction (upserts over the negative rating).
@@ -212,7 +327,7 @@ export default function Chat() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages, sending]);
+  }, [messages, sending, trajectoryOpen]);
 
   // Keep the right panel pointed at the newest assistant turn unless the user
   // explicitly selected an older one.
@@ -237,6 +352,15 @@ export default function Chat() {
     return null;
   }, [messages, activeMessageId]);
 
+  // Flat catalog across the conversation, oldest first.
+  const subagentList = useMemo(() => {
+    const list = Object.entries(subagents).flatMap(([messageId, runs]) =>
+      runs.map((run) => ({ ...run, message_id: run.message_id || messageId })),
+    );
+    list.sort((a, b) => (a.started_at || "").localeCompare(b.started_at || ""));
+    return list;
+  }, [subagents]);
+
   const resetStage = () => {
     setPhase("idle");
     setStageMessageId(null);
@@ -253,14 +377,17 @@ export default function Chat() {
     setCorrection("");
     setError(null);
     setActiveMessageId(null);
-    setView("chat");
+    setTrajectoryOpen(false);
     setTraces({});
+    setSubagents({});
+    setCatalogOpen(false);
     resetStage();
   }, [kbID]);
 
   const focusSource = (msg: ChatMessage, index: number) => {
     setActiveMessageId(msg.id);
-    setView("chat");
+    setRightTab("sources");
+    setPanelOpen(true);
     const desktop = window.matchMedia("(min-width: 1024px)").matches;
     const anchor = desktop
       ? panelCitationAnchor(msg.id, index)
@@ -341,7 +468,8 @@ export default function Chat() {
     setCorrection("");
     setError(null);
     setActiveMessageId(null);
-    setView("chat");
+    setTrajectoryOpen(false);
+    setCatalogOpen(false);
     resetStage();
     setLoading(true);
     try {
@@ -354,6 +482,12 @@ export default function Chat() {
         return prev.role === "user" ? { ...m, query: prev.content } : m;
       });
       setMessages(enriched);
+      const grouped: Record<string, SubAgentRun[]> = {};
+      for (const run of detail.subagents ?? []) {
+        if (!run.message_id) continue;
+        (grouped[run.message_id] ??= []).push(run);
+      }
+      setSubagents(grouped);
       setWorkflowID(detail.conversation.workflow_id ?? "");
       setWorkflowLocked(true);
     } catch (e) {
@@ -373,8 +507,10 @@ export default function Chat() {
     setCorrection("");
     setError(null);
     setActiveMessageId(null);
-    setView("chat");
+    setTrajectoryOpen(false);
     setTraces({});
+    setSubagents({});
+    setCatalogOpen(false);
     resetStage();
   };
 
@@ -424,6 +560,8 @@ export default function Chat() {
     let intentLabel = "";
     let toolSeq = 0;
     let firstTokenAt: number | undefined;
+    // Buffered until done, when the server assigns the assistant message id.
+    const pendingSubagents: SubAgentRun[] = [];
     const patchTrace = (fn: (trace: RunTrace) => RunTrace) => {
       setTraces((prev) => {
         const trace = prev[streamId];
@@ -451,27 +589,34 @@ export default function Chat() {
             return next;
           });
         },
-        onStage: (stage, status, count) => {
+        onStage: (stage, status, count, detail) => {
           if (stage === "retrieve" && status === "start") setPhase("retrieve");
           if (stage === "generate") setPhase("generate");
           patchTrace((trace) => {
             const label = STAGE_LABELS[stage] ?? stage;
+            const stageDetail =
+              stage === "skill" && detail
+                ? `SubAgent · ${detail}`
+                : stage === "reasoning" && detail
+                  ? detail
+                  : undefined;
             if (status === "start") {
               const existing = trace.steps.find((step) => step.key === stage);
               return withStep(trace, stage, label, {
                 status: "active",
                 startedAt: existing?.startedAt ?? Date.now(),
+                detail: stageDetail ?? existing?.detail,
               });
             }
             if (status === "done") {
-              const detail =
+              const detailText =
                 stage === "retrieve" && typeof count === "number"
                   ? `召回 ${count} 条`
-                  : trace.steps.find((step) => step.key === stage)?.detail;
+                  : stageDetail ?? trace.steps.find((step) => step.key === stage)?.detail;
               return withStep(trace, stage, label, {
                 status: "done",
                 endedAt: Date.now(),
-                detail,
+                detail: detailText,
               });
             }
             if (status === "degraded") {
@@ -532,6 +677,9 @@ export default function Chat() {
             return { ...trace, tools };
           });
         },
+        onSubagent: (run) => {
+          pendingSubagents.push(run);
+        },
         onApproval: (tool, approvalId) => {
           patchTrace((trace) =>
             withStep(trace, "approval", STAGE_LABELS.approval, {
@@ -558,6 +706,15 @@ export default function Chat() {
                 : m,
             ),
           );
+          if (pendingSubagents.length > 0) {
+            setSubagents((prev) => ({
+              ...prev,
+              [res.message_id]: [
+                ...(prev[res.message_id] ?? []),
+                ...pendingSubagents,
+              ],
+            }));
+          }
           setStageMessageId(res.message_id);
           setPhase("done");
           setWorkflowLocked(true);
@@ -624,40 +781,187 @@ export default function Chat() {
     phase === "intent" ? "识别意图…" : phase === "retrieve" ? "检索知识…" : "生成回答…";
   const citationCount = activeAssistant?.citations?.length ?? 0;
 
+  /** 打开底部轨迹坞，并让「轨迹」成为唯一激活的视图标签。 */
+  const openTrajectory = (messageId?: string) => {
+    if (messageId) setActiveMessageId(messageId);
+    setTrajectoryOpen(true);
+    setRightTab("sources");
+    setPanelOpen(false);
+  };
+
+  // 输入框下方的会话状态条：轮次/步骤/token/耗时，随时可见。
+  const sessionStats = useMemo(() => {
+    const assistants = messages.filter((message) => message.role === "assistant");
+    const users = messages.filter((message) => message.role === "user");
+    let steps = 0;
+    let tokens = 0;
+    let latest = 0;
+    let modelMs = 0;
+    for (const message of assistants) {
+      const trace = traces[message.id];
+      // 历史会话没有流式 trace，用重建结果保证与统计侧栏口径一致。
+      steps += trace?.steps.length ?? reconstructedTrace(message).steps.length;
+      const usage = trace?.usage ?? message.usage;
+      if (usage?.total_tokens) {
+        tokens += usage.total_tokens;
+        latest = usage.total_tokens;
+      }
+      if (trace?.startedAt && trace.endedAt) modelMs += trace.endedAt - trace.startedAt;
+    }
+    return {
+      turns: users.length,
+      steps,
+      tokens,
+      latest,
+      modelMs,
+      subagents: subagentList.length,
+    };
+  }, [messages, traces, subagentList]);
+
   return (
     <div className="flex h-[calc(100vh-7.5rem)] flex-col">
       <PageHeader
         title="智能问答"
         description="多轮 RAG 问答：右侧知识来源可跳转，运行轨迹按轮次回放"
         actions={
-          <div className="flex rounded-lg border border-white/10 bg-ink-950 p-0.5 text-[10px]">
-            <button
-              type="button"
-              onClick={() => setView("chat")}
-              className={`rounded-md px-3 py-1.5 transition ${
-                view === "chat"
-                  ? "bg-accent/15 text-accent"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              对话
-            </button>
-            <button
-              type="button"
-              onClick={() => setView("trajectory")}
-              className={`rounded-md px-3 py-1.5 transition ${
-                view === "trajectory"
-                  ? "bg-accent/15 text-accent"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              运行轨迹
-            </button>
+          <div className="flex items-center gap-2">
+            {subagentList.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setCatalogOpen((value) => !value)}
+                  aria-expanded={catalogOpen}
+                  title="查看本会话所有子 Agent 调用"
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[10px] transition ${
+                    catalogOpen
+                      ? "border-violet-400/40 bg-violet-500/15 text-violet-200"
+                      : "border-white/10 bg-ink-950 text-slate-300 hover:border-violet-400/30 hover:text-violet-200"
+                  }`}
+                >
+                  <IconSubAgent />
+                  子 Agent {subagentList.length}
+                </button>
+                {catalogOpen && (
+                  <div className="absolute right-0 top-full z-30 mt-1 w-80 rounded-lg border border-white/10 bg-ink-950/95 p-1 shadow-2xl shadow-black/50 backdrop-blur">
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="text-[9px] uppercase tracking-[0.12em] text-slate-600">
+                        子 Agent 目录
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCatalogOpen(false)}
+                        aria-label="关闭子 Agent 目录"
+                        className="rounded px-1 text-[11px] text-slate-500 transition hover:bg-white/5 hover:text-slate-300"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div className="max-h-72 overflow-auto">
+                      {subagentList.map((run) => {
+                        const dot =
+                          run.status === "running"
+                            ? "bg-accent animate-pulse"
+                            : run.status === "error"
+                              ? "bg-rose-400"
+                              : run.status === "degraded"
+                                ? "bg-amber-400"
+                                : "bg-emerald-400";
+                        return (
+                          <button
+                            key={run.id}
+                            type="button"
+                            onClick={() => {
+                              openTrajectory(run.message_id);
+                              setCatalogOpen(false);
+                            }}
+                            className="flex w-full items-start gap-2 rounded px-2 py-1.5 text-left transition hover:bg-white/5"
+                          >
+                            <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1.5">
+                                <span className="min-w-0 truncate text-[11px] text-slate-200">
+                                  {run.agent || run.skill}
+                                </span>
+                                <span className="shrink-0 rounded border border-violet-400/30 bg-violet-500/10 px-1 text-[8px] text-violet-300">
+                                  子 Agent
+                                </span>
+                                {run.status !== "done" && (
+                                  <span className="shrink-0 rounded bg-white/5 px-1 text-[8px] text-slate-400">
+                                    {subagentStatusLabel(run.status)}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="mt-0.5 flex items-center gap-2 text-[9px] text-slate-500">
+                                <span className="min-w-0 truncate font-mono">{run.skill}</span>
+                                {run.duration_ms > 0 && (
+                                  <span className="shrink-0">{formatMs(run.duration_ms)}</span>
+                                )}
+                                {run.total_tokens > 0 && (
+                                  <span className="shrink-0 font-mono">
+                                    {run.total_tokens} tok
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="flex rounded-lg border border-white/10 bg-ink-950 p-0.5 text-[10px]">
+              {(
+                [
+                  { key: "chat", label: "对话", icon: null },
+                  { key: "trajectory", label: "轨迹", icon: <IconTrace /> },
+                  { key: "context", label: "上下文", icon: <IconStats /> },
+                ] as const
+              ).map((tab) => {
+                const active =
+                  tab.key === "trajectory"
+                    ? trajectoryOpen
+                    : tab.key === "context"
+                      ? rightTab === "context"
+                      : !trajectoryOpen && rightTab !== "context";
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      if (tab.key === "chat") {
+                        setTrajectoryOpen(false);
+                        setRightTab("sources");
+                      } else if (tab.key === "trajectory") {
+                        setTrajectoryOpen(true);
+                        setRightTab("sources");
+                        setPanelOpen(false);
+                      } else {
+                        setRightTab("context");
+                        setPanelOpen(true);
+                        setTrajectoryOpen(false);
+                      }
+                    }}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 transition ${
+                      active
+                        ? "bg-white/10 text-slate-100"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {tab.icon}
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         }
       />
 
-      <div className="flex min-h-0 min-w-0 flex-1 gap-4">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+        <div className="flex min-h-0 min-w-0 flex-1 gap-4">
         <aside className="panel flex w-60 shrink-0 flex-col p-3">
           <Button onClick={newChat} className="w-full">
             新对话
@@ -698,8 +1002,6 @@ export default function Chat() {
             )}
           </div>
         </aside>
-
-        {view === "chat" ? (
         <section className="panel flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
             {loading ? (
@@ -782,19 +1084,32 @@ export default function Chat() {
                                 onClick={(event) => {
                                   event.stopPropagation();
                                   setActiveMessageId(msg.id);
-                                  setView("chat");
+                                  setRightTab("sources");
+                                  setPanelOpen(true);
                                 }}
                                 className="rounded-full border border-white/10 px-2 py-0.5 text-[9px] text-slate-400 transition hover:border-accent/40 hover:text-accent"
                               >
                                 来源 {citations.length}
                               </button>
                             )}
+                            {(subagents[msg.id]?.length ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openTrajectory(msg.id);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full border border-violet-400/30 bg-violet-500/10 px-2 py-0.5 text-[9px] text-violet-200 transition hover:bg-violet-500/20"
+                              >
+                                <IconSubAgent className="h-2.5 w-2.5" />
+                                子 Agent {subagents[msg.id].length}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                setActiveMessageId(msg.id);
-                                setView("trajectory");
+                                openTrajectory(msg.id);
                               }}
                               className="rounded-full border border-white/10 px-2 py-0.5 text-[9px] text-slate-400 transition hover:border-accent/40 hover:text-accent"
                             >
@@ -943,32 +1258,79 @@ export default function Chat() {
               {sending ? <Spinner /> : "发送"}
             </Button>
           </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/5 px-3 py-1.5 text-[9px] text-slate-500">
+            <span className="font-mono">
+              {sessionStats.turns} 轮 · {sessionStats.steps} 步
+            </span>
+            {sessionStats.tokens > 0 && (
+              <span className="font-mono">
+                累计 {compactTokenCount(sessionStats.tokens)} tok
+              </span>
+            )}
+            {sessionStats.latest > 0 && (
+              <span className="font-mono">
+                本次 {compactTokenCount(sessionStats.latest)} tok
+              </span>
+            )}
+            {sessionStats.subagents > 0 && <span>子 Agent {sessionStats.subagents}</span>}
+            {sessionStats.modelMs > 0 && <span>模型 {formatMs(sessionStats.modelMs)}</span>}
+            <button
+              type="button"
+              onClick={() => {
+                setRightTab("context");
+                setPanelOpen(true);
+                setTrajectoryOpen(false);
+              }}
+              className="ml-auto rounded px-1 text-[9px] text-slate-500 transition hover:bg-white/5 hover:text-accent"
+            >
+              上下文统计 ↗
+            </button>
+          </div>
         </section>
-        ) : (
-          <section className="panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <TrajectoryView
-              messages={messages}
-              traces={traces}
-              focusMessageId={activeMessageId}
-              sending={sending}
-            />
-          </section>
-        )}
 
-        {view === "chat" && (
-          <aside className="panel hidden w-80 shrink-0 flex-col lg:flex xl:w-[22rem]">
-            <div className="flex items-center justify-between border-b border-white/5 px-3 py-2">
-              <span className="text-[11px] text-slate-200">
-                知识来源
-                <span className="ml-1 text-[9px] text-slate-500">{citationCount}</span>
-              </span>
-              <span className="font-mono text-[8px] text-slate-600">
-                {activeAssistant && !activeAssistant.id.startsWith(STREAMING_ID)
-                  ? activeAssistant.id.slice(0, 8)
-                  : ""}
-              </span>
-            </div>
+        <aside
+          className={`panel inset-y-0 right-0 z-20 w-[min(92%,360px)] shrink-0 flex-col shadow-2xl shadow-black/40 xl:static xl:z-auto xl:flex xl:w-80 xl:shadow-none 2xl:w-[22rem] ${
+            panelOpen ? "absolute flex" : "hidden xl:flex"
+          }`}
+        >
+          <div className="flex shrink-0 items-center gap-1 border-b border-white/5 px-2 py-1.5">
+            <button
+              type="button"
+              onClick={() => setRightTab("sources")}
+              className={`rounded-md px-2 py-1 text-[10px] transition ${
+                rightTab === "sources"
+                  ? "bg-white/10 text-slate-100"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              知识来源
+              <span className="ml-1 text-[9px] text-slate-500">{citationCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab("context")}
+              className={`rounded-md px-2 py-1 text-[10px] transition ${
+                rightTab === "context"
+                  ? "bg-white/10 text-slate-100"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              上下文统计
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPanelOpen(false);
+                setRightTab("sources");
+              }}
+              aria-label="关闭上下文统计"
+              className="ml-auto rounded p-1 text-slate-500 transition hover:bg-white/5 hover:text-slate-300"
+            >
+              ×
+            </button>
+          </div>
 
+          {rightTab === "sources" ? (
             <div className="min-h-0 flex-1 overflow-auto p-3">
               {!activeAssistant ? (
                 <p className="py-10 text-center text-[10px] text-slate-500">
@@ -1003,7 +1365,47 @@ export default function Chat() {
                 </div>
               )}
             </div>
-          </aside>
+          ) : (
+            <div className="dsh-shell min-h-0 flex-1 overflow-hidden">
+              <ContextStats messages={messages} traces={traces} subagents={subagentList} />
+            </div>
+          )}
+        </aside>
+        </div>
+
+        {trajectoryOpen && (
+          <section
+            ref={dockRef}
+            style={dockStyle}
+            className={`panel dsh-shell relative flex min-h-[150px] flex-col overflow-hidden ${
+              dockExpanded ? "flex-[4_1_0%]" : "shrink-0"
+            }`}
+          >
+            {/* 拖拽上沿调整高度；双击恢复默认。 */}
+            <div
+              onMouseDown={startDockResize}
+              onDoubleClick={() => {
+                setDockHeight(null);
+                setDockExpanded(false);
+              }}
+              role="separator"
+              aria-label="调整运行轨迹高度"
+              className="group absolute inset-x-0 top-0 z-30 h-2 cursor-row-resize"
+            >
+              <span className="mx-auto mt-0.5 block h-0.5 w-10 rounded-full bg-white/10 transition group-hover:bg-accent/60" />
+            </div>
+            <TrajectoryView
+              embedded
+              messages={messages}
+              traces={traces}
+              subagents={subagentList}
+              focusMessageId={activeMessageId}
+              sending={sending}
+              expanded={dockExpanded}
+              onToggleExpand={() => setDockExpanded((value) => !value)}
+              onClose={() => setTrajectoryOpen(false)}
+            />
+          </section>
         )}
       </div>
     </div>

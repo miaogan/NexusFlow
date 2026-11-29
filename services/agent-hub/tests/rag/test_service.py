@@ -104,6 +104,9 @@ class FakeSkills:
     def available(self, tenant_id: str) -> list[str]:
         return ["translate"]
 
+    def describe(self, tenant_id: str) -> list[dict[str, Any]]:
+        return [{"skill": "translate", "agent": "translator"}]
+
     def invoke(
         self,
         skill: str,
@@ -364,6 +367,77 @@ def test_chat_stream_routes_to_tenant_skill() -> None:
     assert done["answer"] == "skill answer"
     assert done["trace_id"] == "tr-skill"
     assert graph.retrieve_calls == []
+
+
+def test_chat_stream_records_subagent_lineage() -> None:
+    store = InMemoryConversationStore()
+    graph = FakeStreamGraph()
+    skills = FakeSkills()
+    service = ChatService(
+        store,
+        graph,
+        Settings(_env_file=None),
+        StaticIntent("skill", "translate"),
+        skills=skills,
+    )
+
+    events = _collect_stream(service, ChatRequest(message="translate this"), "t1", "u1")
+
+    run = next(event["subagent"] for event in events if event["type"] == "subagent")
+    assert run["skill"] == "translate"
+    assert run["agent"] == "translator"
+    assert run["status"] == "done"
+
+    done = events[-1]
+    detail = service.get_conversation("t1", "u1", done["conversation_id"])
+    assert [item.skill for item in detail.subagents] == ["translate"]
+    assert detail.subagents[0].message_id == done["message_id"]
+    assert detail.subagents[0].duration_ms >= 0
+
+
+def test_chat_stream_records_degraded_skill_on_fallback() -> None:
+    store = InMemoryConversationStore()
+    graph = FakeStreamGraph()
+    skills = FakeSkills(fail=True)
+    service = ChatService(
+        store,
+        graph,
+        Settings(_env_file=None),
+        StaticIntent("skill", "translate"),
+        skills=skills,
+    )
+
+    events = _collect_stream(service, ChatRequest(message="translate this"), "t1", "u1")
+
+    run = next(event["subagent"] for event in events if event["type"] == "subagent")
+    assert run["status"] == "degraded"
+    assert "fell back" in run["error"]
+
+    done = events[-1]
+    detail = service.get_conversation("t1", "u1", done["conversation_id"])
+    assert detail.subagents[0].status == "degraded"
+    # The failed spawn is still attached to the fallback answer.
+    assert detail.subagents[0].message_id == done["message_id"]
+
+
+def test_chat_records_subagent_lineage_without_streaming() -> None:
+    store = InMemoryConversationStore()
+    graph = FakeGraph()
+    skills = FakeSkills()
+    service = ChatService(
+        store,
+        graph,
+        Settings(_env_file=None),
+        StaticIntent("skill", "translate"),
+        skills=skills,
+    )
+
+    resp = service.chat(ChatRequest(message="translate this"), "t1", "u1", None)
+
+    detail = service.get_conversation("t1", "u1", resp.conversation_id)
+    assert len(detail.subagents) == 1
+    assert detail.subagents[0].message_id == resp.message_id
+    assert detail.subagents[0].status == "done"
 
 
 def test_intent_classifier_falls_back_without_url() -> None:

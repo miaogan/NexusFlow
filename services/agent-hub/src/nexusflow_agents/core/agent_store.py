@@ -202,7 +202,7 @@ def spec_from_row(row: dict[str, Any]) -> AgentSpec:
     return AgentSpec(
         name=str(row["name"]),
         capabilities=frozenset(str(item) for item in capabilities),
-        kind="http",
+        kind=str(row.get("kind") or "http"),  # type: ignore[arg-type]
         endpoint=str(row.get("endpoint") or ""),
         timeout_ms=int(row.get("timeout_ms") or 5000),
         priority=int(row.get("priority") or 100),

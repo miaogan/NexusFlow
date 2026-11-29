@@ -14,9 +14,12 @@ export default {
           800: "#111a2c",
           700: "#1a263c",
         },
+        // Accent resolves through CSS variables so a scoped container (e.g. the
+        // trajectory/context "harness" surface) can swap the teal theme for the
+        // purple one without rewriting every utility class.
         accent: {
-          DEFAULT: "#38e8c6",
-          dim: "#1f9e88",
+          DEFAULT: "rgb(var(--nf-accent-rgb) / <alpha-value>)",
+          dim: "rgb(var(--nf-accent-dim-rgb) / <alpha-value>)",
         },
       },
     },

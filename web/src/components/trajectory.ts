@@ -40,7 +40,7 @@ export const INTENT_LABELS: Record<string, string> = {
 
 export const STAGE_LABELS: Record<string, string> = {
   intent: "意图识别",
-  skill: "技能调用",
+  skill: "SubAgent 调用",
   retrieve: "知识检索",
   reasoning: "推理循环",
   generate: "生成回答",

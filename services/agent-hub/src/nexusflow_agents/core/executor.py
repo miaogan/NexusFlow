@@ -270,6 +270,7 @@ class SandboxAgentExecutor:
             "stdout": str(data.get("stdout") or ""),
             "stderr": str(data.get("stderr") or ""),
             "sandbox_id": str(data.get("sandbox_id") or ""),
+            "runtime": str(config["runtime"]),
         }
 
     def probe(self, spec: AgentSpec) -> bool:

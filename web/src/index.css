@@ -4,6 +4,8 @@
 
 :root {
   color-scheme: dark;
+  --nf-accent-rgb: 56 232 198;
+  --nf-accent-dim-rgb: 31 158 136;
 }
 
 html,
@@ -20,6 +22,131 @@ body {
 
 .panel {
   @apply rounded-2xl border border-white/5 bg-ink-900/70 backdrop-blur;
+}
+
+/* Trajectory / context views reuse the console panel surface: only the accent
+   is swapped to purple, so highlights stay distinct without introducing a
+   second (warmer) theme next to the blue console. */
+.dsh-shell {
+  --nf-accent-rgb: 180 141 245;
+  --dsh-accent: #b48df5;
+  --dsh-assistant: #9474bc;
+  --dsh-tool: #dd8629;
+  --dsh-context: #89d19d;
+  --dsh-blue: #5686fe;
+  --dsh-surface: rgba(255, 255, 255, 0.028);
+  --dsh-line: rgba(255, 255, 255, 0.06);
+}
+
+.dsh-shell ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dsh-shell ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.dsh-shell .dsh-bar {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--dsh-line);
+}
+
+.dsh-toolbar {
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.dsh-traj .dsh-toolbar button[aria-pressed="true"] {
+  background: rgba(180, 141, 245, 0.15);
+  color: var(--dsh-accent);
+}
+
+.dsh-traj .dsh-search {
+  width: 150px;
+  height: 24px;
+  background: rgba(0, 0, 0, 0.22);
+  border-color: rgba(255, 255, 255, 0.1);
+  border-radius: 7px;
+}
+
+.dsh-traj .dsh-search:focus {
+  border-color: var(--dsh-blue);
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.dsh-traj .dsh-timeline {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: var(--dsh-line);
+}
+
+.dsh-traj .dsh-ledger {
+  background: transparent;
+}
+
+.dsh-traj .dsh-ledger tbody tr:hover {
+  background: rgba(180, 141, 245, 0.12);
+}
+
+.dsh-traj .dsh-ledger tbody tr[data-selected="true"] {
+  background: rgba(180, 141, 245, 0.2);
+}
+
+.dsh-traj .dsh-details {
+  background: rgb(11 18 32 / 0.98);
+  border-color: var(--dsh-line);
+}
+
+.dsh-traj .dsh-tab[data-active="true"] {
+  background: rgba(180, 141, 245, 0.15);
+  color: var(--dsh-accent);
+}
+
+.dsh-traj .dsh-kind[data-kind="user"] {
+  color: #b48df5;
+  background: rgba(180, 141, 245, 0.12);
+  border-color: rgba(180, 141, 245, 0.3);
+}
+
+.dsh-traj .dsh-kind[data-kind="assistant"] {
+  color: #9474bc;
+  background: #302836;
+  border-color: rgba(148, 116, 188, 0.4);
+}
+
+.dsh-traj .dsh-kind[data-kind="tool"] {
+  color: #dd8629;
+  background: #27241f;
+  border-color: rgba(221, 134, 41, 0.3);
+}
+
+.dsh-traj .dsh-kind[data-kind="step"] {
+  color: #89d19d;
+  background: #233c2c;
+  border-color: rgba(137, 209, 157, 0.3);
+}
+
+/* Status dots and small tags share one set of tones in both views. */
+.dsh-tone-user {
+  color: #b48df5;
+  background: rgba(180, 141, 245, 0.12);
+  border-color: rgba(180, 141, 245, 0.3);
+}
+
+.dsh-tone-model {
+  color: #9474bc;
+  background: rgba(147, 116, 188, 0.14);
+  border-color: rgba(148, 116, 188, 0.34);
+}
+
+.dsh-tone-tool {
+  color: #dd8629;
+  background: rgba(221, 134, 41, 0.12);
+  border-color: rgba(221, 134, 41, 0.3);
+}
+
+.dsh-tone-step {
+  color: #89d19d;
+  background: rgba(137, 209, 157, 0.1);
+  border-color: rgba(137, 209, 157, 0.28);
 }
 
 /* Native <select>: replace the OS arrow with a console-styled chevron so every
