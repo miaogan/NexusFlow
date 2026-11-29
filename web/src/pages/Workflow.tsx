@@ -570,10 +570,22 @@ export default function Workflow() {
     });
   };
 
+  // ReactFlow emits `dimensions` and `select` changes right after mounting or
+  // loading a definition. Only structural edits and drags should mark the
+  // draft dirty; otherwise switching workflows falsely warns about changes.
   const handleNodesChange: OnNodesChange = useCallback(
     (changes) => {
       onNodesChange(changes);
-      if (changes.some((change) => change.type !== "select")) setDirty(true);
+      if (
+        changes.some(
+          (change) =>
+            change.type === "position" ||
+            change.type === "add" ||
+            change.type === "remove",
+        )
+      ) {
+        setDirty(true);
+      }
     },
     [onNodesChange],
   );
@@ -581,7 +593,13 @@ export default function Workflow() {
   const handleEdgesChange: OnEdgesChange = useCallback(
     (changes) => {
       onEdgesChange(changes);
-      if (changes.some((change) => change.type !== "select")) setDirty(true);
+      if (
+        changes.some(
+          (change) => change.type === "add" || change.type === "remove",
+        )
+      ) {
+        setDirty(true);
+      }
     },
     [onEdgesChange],
   );
