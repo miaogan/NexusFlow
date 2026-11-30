@@ -2,7 +2,27 @@ from __future__ import annotations
 
 from typing import Any
 
-from nexusflow_agents.agents.rag.graph import ChatGraph
+from nexusflow_agents.agents.rag.graph import ChatGraph, RetrievalOptions
+from nexusflow_agents.agents.rag.services.query_plan import QueryPlanner
+
+
+class ScriptedRetriever:
+    def __init__(self, script) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._script = script
+
+    def search(self, **kwargs: Any):
+        self.calls.append(kwargs)
+        return self._script(kwargs)
+
+
+def _planner(reply: str) -> QueryPlanner:
+    return QueryPlanner(
+        "http://llm.local/v1",
+        "sk-test",
+        "test",
+        complete=lambda _messages, _tokens: reply,
+    )
 
 
 class FakeRetriever:
@@ -80,6 +100,98 @@ def test_graph_retrieves_then_generates() -> None:
     _query, history, chunks = generator.seen
     assert history == [{"role": "user", "content": "hi"}]
     assert len(chunks) == 2
+
+
+def test_retrieve_merges_sub_queries() -> None:
+    retriever = ScriptedRetriever(
+        lambda call: (
+            [
+                {
+                    "chunk_id": f"c-{call['query']}",
+                    "content": call["query"],
+                    "score": 0.9,
+                }
+            ],
+            f"trace-{call['query']}",
+        )
+    )
+    graph = ChatGraph(
+        retriever,
+        FakeGenerator(),
+        planner=_planner('["改写一", "改写二"]'),
+        options=RetrievalOptions(multi_query_enabled=True, max_queries=3, adaptive_top_k=False),
+    )
+
+    out = graph.retrieve(query="原始问题", tenant_id="t1", top_k=3)
+
+    assert [call["query"] for call in retriever.calls] == ["原始问题", "改写一", "改写二"]
+    assert len(out["chunks"]) == 3
+    assert out["trace_id"] == "trace-原始问题"
+
+
+def test_retrieve_uses_hyde_when_first_pass_is_empty() -> None:
+    retriever = ScriptedRetriever(
+        lambda call: (
+            (
+                [{"chunk_id": "hyde", "content": "假设段落", "score": 0.8}],
+                "trace-hyde",
+            )
+            if call["query"] == "假设段落"
+            else ([], None)
+        )
+    )
+    graph = ChatGraph(
+        retriever,
+        FakeGenerator(),
+        planner=_planner("假设段落"),
+        options=RetrievalOptions(multi_query_enabled=False, hyde_enabled=True, adaptive_top_k=False),
+    )
+
+    out = graph.retrieve(query="冷门问题", tenant_id="t1", top_k=3)
+
+    assert [call["query"] for call in retriever.calls] == ["冷门问题", "假设段落"]
+    assert out["chunks"][0]["chunk_id"] == "hyde"
+
+
+def test_retrieve_filters_by_score_threshold() -> None:
+    retriever = ScriptedRetriever(
+        lambda _call: (
+            [
+                {"chunk_id": "high", "content": "high", "score": 0.9},
+                {"chunk_id": "low", "content": "low", "score": 0.1},
+            ],
+            "trace",
+        )
+    )
+    graph = ChatGraph(
+        retriever,
+        FakeGenerator(),
+        options=RetrievalOptions(score_threshold=0.5, adaptive_top_k=False),
+    )
+
+    out = graph.retrieve(query="问题", tenant_id="t1", top_k=2)
+
+    assert [chunk["chunk_id"] for chunk in out["chunks"]] == ["high"]
+
+
+def test_retrieve_widens_once_when_everything_is_empty() -> None:
+    def script(call):
+        if call["recall_multiplier"] > 1:
+            return [{"chunk_id": "wide", "content": "wide", "score": 0.4}], "trace-wide"
+        return [], None
+
+    retriever = ScriptedRetriever(script)
+    graph = ChatGraph(
+        retriever,
+        FakeGenerator(),
+        options=RetrievalOptions(adaptive_top_k=False),
+    )
+
+    out = graph.retrieve(query="没有结果的问题", tenant_id="t1", top_k=2)
+
+    assert out["chunks"][0]["chunk_id"] == "wide"
+    assert len(retriever.calls) == 2
+    assert retriever.calls[1]["recall_multiplier"] == 2.0
 
 
 def test_graph_injects_corrected_answers_into_generation() -> None:

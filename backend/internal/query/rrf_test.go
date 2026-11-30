@@ -26,6 +26,19 @@ func TestFuseDedupesWithinList(t *testing.T) {
 	}
 }
 
+func TestFuseKeepsHighestScoringProvenance(t *testing.T) {
+	low := []Chunk{{ID: "a", Content: "low", Score: 0.2, Source: "bm25", Meta: map[string]string{"route": "bm25"}}}
+	high := []Chunk{{ID: "a", Content: "high", Score: 0.9, Source: "vector", Meta: map[string]string{"route": "vector"}}}
+
+	fused := Fuse([][]Chunk{low, high}, 60)
+	if len(fused) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(fused))
+	}
+	if fused[0].Content != "high" || fused[0].Source != "vector" || fused[0].Meta["route"] != "vector" {
+		t.Fatalf("provenance = %+v, want highest-scoring vector source", fused[0])
+	}
+}
+
 func TestFuseFallsBackToContentHash(t *testing.T) {
 	list1 := []Chunk{{Content: "same content"}}
 	list2 := []Chunk{{Content: "same content"}}

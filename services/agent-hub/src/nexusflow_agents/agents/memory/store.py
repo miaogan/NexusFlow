@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from nexusflow_agents.agents.memory.rules import clean_content
@@ -30,6 +30,39 @@ def _iso(value: Any) -> str:
     return str(value)
 
 
+_UNSET = object()
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _expired(value: Any) -> bool:
+    parsed = _parse_ts(value)
+    return parsed is not None and parsed <= datetime.now(UTC)
+
+
+def _default_expiry(ttl_days: int) -> str | None:
+    if ttl_days <= 0:
+        return None
+    return (datetime.now(UTC) + timedelta(days=ttl_days)).isoformat()
+
+
+def _resolve_expiry(candidate: dict[str, Any], ttl_days: int) -> str | None | object:
+    """Return the expiry to store, or ``_UNSET`` to keep the current value."""
+    if "expires_at" in candidate:
+        return candidate.get("expires_at") or None
+    default = _default_expiry(ttl_days)
+    return default if default is not None else _UNSET
+
+
 class MemoryStore(Protocol):
     def upsert(
         self, tenant_id: str, user_id: str, candidates: list[dict[str, Any]]
@@ -48,14 +81,28 @@ class MemoryStore(Protocol):
         self, tenant_id: str, user_id: str, limit: int
     ) -> list[dict[str, Any]]: ...
 
+    def update(
+        self,
+        tenant_id: str,
+        user_id: str,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        kind: str | None = None,
+        expires_at: Any = _UNSET,
+    ) -> dict[str, Any] | None: ...
+
+    def delete(self, tenant_id: str, user_id: str, memory_id: str) -> bool: ...
+
 
 class InMemoryMemoryStore:
     """Process-local memories, scoped by tenant + user."""
 
-    def __init__(self, dedupe_threshold: float = 0.85) -> None:
+    def __init__(self, dedupe_threshold: float = 0.85, ttl_days: int = 0) -> None:
         self._lock = threading.Lock()
         self._data: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._threshold = dedupe_threshold
+        self._ttl_days = ttl_days
 
     def upsert(
         self, tenant_id: str, user_id: str, candidates: list[dict[str, Any]]
@@ -63,6 +110,8 @@ class InMemoryMemoryStore:
         created = merged = 0
         with self._lock:
             rows = self._data.setdefault((tenant_id, user_id), [])
+            live = [row for row in rows if not _expired(row.get("expires_at"))]
+            rows[:] = live
             for candidate in candidates:
                 content = clean_content(candidate.get("content") or "")
                 if not content:
@@ -77,6 +126,42 @@ class InMemoryMemoryStore:
                     created += 1
         return created, merged
 
+    def update(
+        self,
+        tenant_id: str,
+        user_id: str,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        kind: str | None = None,
+        expires_at: Any = _UNSET,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            for row in self._data.get((tenant_id, user_id), []):
+                if row["id"] != memory_id:
+                    continue
+                if expires_at is not _UNSET:
+                    row["expires_at"] = expires_at or None
+                elif self._ttl_days > 0:
+                    row["expires_at"] = _default_expiry(self._ttl_days)
+                if content is not None:
+                    cleaned = clean_content(content)
+                    if cleaned:
+                        row["content"] = cleaned
+                        row["normalized"] = cleaned.lower()
+                if kind is not None:
+                    row["kind"] = kind
+                row["updated_at"] = _now()
+                return dict(row)
+        return None
+
+    def delete(self, tenant_id: str, user_id: str, memory_id: str) -> bool:
+        with self._lock:
+            rows = self._data.get((tenant_id, user_id), [])
+            remaining = [row for row in rows if row["id"] != memory_id]
+            self._data[(tenant_id, user_id)] = remaining
+            return len(remaining) != len(rows)
+
     def _find(
         self, rows: list[dict[str, Any]], content: str
     ) -> dict[str, Any] | None:
@@ -88,28 +173,31 @@ class InMemoryMemoryStore:
                 return row
         return None
 
-    @staticmethod
-    def _new_row(candidate: dict[str, Any], content: str) -> dict[str, Any]:
+    def _new_row(self, candidate: dict[str, Any], content: str) -> dict[str, Any]:
         ts = _now()
+        expiry = _resolve_expiry(candidate, self._ttl_days)
         return {
             "id": uuid.uuid4().hex,
             "content": content,
             "kind": candidate.get("kind") or "fact",
             "normalized": content.lower(),
             "embedding": candidate.get("embedding"),
+            "expires_at": None if expiry is _UNSET else expiry,
             "created_at": ts,
             "updated_at": ts,
         }
 
-    @staticmethod
     def _apply(
-        row: dict[str, Any], candidate: dict[str, Any], content: str
+        self, row: dict[str, Any], candidate: dict[str, Any], content: str
     ) -> None:
         row["content"] = content
         row["normalized"] = content.lower()
         row["kind"] = candidate.get("kind") or row["kind"]
         if candidate.get("embedding"):
             row["embedding"] = candidate["embedding"]
+        expiry = _resolve_expiry(candidate, self._ttl_days)
+        if expiry is not _UNSET:
+            row["expires_at"] = expiry
         row["updated_at"] = _now()
 
     def search(
@@ -124,6 +212,8 @@ class InMemoryMemoryStore:
             rows = [dict(row) for row in self._data.get((tenant_id, user_id), [])]
         scored: list[dict[str, Any]] = []
         for row in rows:
+            if _expired(row.get("expires_at")):
+                continue
             if query_embedding is not None:
                 score = cosine(query_embedding, row.get("embedding"))
             else:
@@ -138,6 +228,7 @@ class InMemoryMemoryStore:
     ) -> list[dict[str, Any]]:
         with self._lock:
             rows = [dict(row) for row in self._data.get((tenant_id, user_id), [])]
+        rows = [row for row in rows if not _expired(row.get("expires_at"))]
         rows.sort(key=lambda item: item["updated_at"], reverse=True)
         return [{**row, "score": 0.0} for row in rows[:limit]]
 
@@ -156,6 +247,7 @@ class PostgresMemoryStore:
         embedding_dim: int = 0,
         dedupe_threshold: float = 0.85,
         max_candidates: int = 300,
+        ttl_days: int = 0,
         vector_index: str = "hnsw",
         vector_index_recreate: bool = False,
         hnsw_m: int = 16,
@@ -168,6 +260,7 @@ class PostgresMemoryStore:
         self._dim = embedding_dim
         self._threshold = dedupe_threshold
         self._max_candidates = max_candidates
+        self._ttl_days = ttl_days
         self._index_type = normalize_index_type(vector_index)
         self._index_recreate = vector_index_recreate
         self._hnsw_m = hnsw_m
@@ -201,9 +294,14 @@ class PostgresMemoryStore:
                     normalized TEXT NOT NULL,
                     {embedding_column}
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    expires_at TIMESTAMPTZ
                 )
                 """
+            )
+            conn.execute(
+                "ALTER TABLE rag_memories "
+                "ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ"
             )
             if self._dim:
                 conn.execute(
@@ -247,7 +345,7 @@ class PostgresMemoryStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, content, kind, normalized
+                SELECT id, content, kind, normalized, expires_at
                 FROM rag_memories
                 WHERE tenant_id = %s AND user_id = %s
                 ORDER BY updated_at DESC
@@ -255,7 +353,11 @@ class PostgresMemoryStore:
                 """,
                 (tenant_id, user_id, self._max_candidates),
             ).fetchall()
-            existing = [dict(row) for row in rows]
+            existing = [
+                dict(row)
+                for row in rows
+                if not _expired(row.get("expires_at"))
+            ]
             for candidate in candidates:
                 content = clean_content(candidate.get("content") or "")
                 if not content:
@@ -264,10 +366,11 @@ class PostgresMemoryStore:
                 match = self._find(existing, content)
                 embedding = candidate.get("embedding")
                 kind = candidate.get("kind") or "fact"
+                expiry = _resolve_expiry(candidate, self._ttl_days)
                 if match is not None:
                     kind = candidate.get("kind") or match["kind"]
                     effective = {**candidate, "kind": kind}
-                    self._update(conn, match["id"], effective, content)
+                    self._update(conn, match["id"], effective, content, expiry)
                     match.update(
                         {
                             "content": content,
@@ -275,6 +378,8 @@ class PostgresMemoryStore:
                             "normalized": normalized,
                         }
                     )
+                    if expiry is not _UNSET:
+                        match["expires_at"] = expiry
                     if embedding:
                         match["embedding"] = embedding
                     changed.append(
@@ -288,13 +393,16 @@ class PostgresMemoryStore:
                     merged += 1
                 else:
                     new_id = uuid.uuid4().hex
-                    self._insert(conn, new_id, tenant_id, user_id, candidate, content)
+                    self._insert(
+                        conn, new_id, tenant_id, user_id, candidate, content, expiry
+                    )
                     existing.append(
                         {
                             "id": new_id,
                             "content": content,
                             "kind": kind,
                             "normalized": normalized,
+                            "expires_at": None if expiry is _UNSET else expiry,
                         }
                     )
                     changed.append(
@@ -327,14 +435,16 @@ class PostgresMemoryStore:
         user_id: str,
         candidate: dict[str, Any],
         content: str,
+        expiry: Any = _UNSET,
     ) -> None:
         embedding = candidate.get("embedding")
+        expires = None if expiry is _UNSET else expiry
         if self._dim and embedding:
             conn.execute(
                 """
                 INSERT INTO rag_memories
-                    (id, tenant_id, user_id, kind, content, normalized, embedding)
-                VALUES (%s, %s, %s, %s, %s, %s, %s::vector)
+                    (id, tenant_id, user_id, kind, content, normalized, embedding, expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s)
                 """,
                 (
                     memory_id,
@@ -344,14 +454,15 @@ class PostgresMemoryStore:
                     content,
                     content.lower(),
                     vector_literal(embedding),
+                    expires,
                 ),
             )
         else:
             conn.execute(
                 """
                 INSERT INTO rag_memories
-                    (id, tenant_id, user_id, kind, content, normalized)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                    (id, tenant_id, user_id, kind, content, normalized, expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     memory_id,
@@ -360,6 +471,7 @@ class PostgresMemoryStore:
                     candidate.get("kind") or "fact",
                     content,
                     content.lower(),
+                    expires,
                 ),
             )
 
@@ -369,6 +481,7 @@ class PostgresMemoryStore:
         memory_id: str,
         candidate: dict[str, Any],
         content: str,
+        expiry: Any = _UNSET,
     ) -> None:
         embedding = candidate.get("embedding")
         if self._dim and embedding:
@@ -376,7 +489,9 @@ class PostgresMemoryStore:
                 """
                 UPDATE rag_memories
                 SET kind = %s, content = %s, normalized = %s,
-                    embedding = %s::vector, updated_at = now()
+                    embedding = %s::vector,
+                    expires_at = CASE WHEN %s THEN expires_at ELSE %s END,
+                    updated_at = now()
                 WHERE id = %s
                 """,
                 (
@@ -384,6 +499,8 @@ class PostgresMemoryStore:
                     content,
                     content.lower(),
                     vector_literal(embedding),
+                    expiry is _UNSET,
+                    None if expiry is _UNSET else expiry,
                     memory_id,
                 ),
             )
@@ -391,13 +508,17 @@ class PostgresMemoryStore:
             conn.execute(
                 """
                 UPDATE rag_memories
-                SET kind = %s, content = %s, normalized = %s, updated_at = now()
+                SET kind = %s, content = %s, normalized = %s,
+                    expires_at = CASE WHEN %s THEN expires_at ELSE %s END,
+                    updated_at = now()
                 WHERE id = %s
                 """,
                 (
                     candidate.get("kind") or "fact",
                     content,
                     content.lower(),
+                    expiry is _UNSET,
+                    None if expiry is _UNSET else expiry,
                     memory_id,
                 ),
             )
@@ -428,11 +549,12 @@ class PostgresMemoryStore:
                 literal = vector_literal(query_embedding)
                 rows = conn.execute(
                     """
-                    SELECT id, content, kind,
+                    SELECT id, content, kind, expires_at,
                            1 - (embedding <=> %s::vector) AS score
                     FROM rag_memories
                     WHERE tenant_id = %s AND user_id = %s
                       AND embedding IS NOT NULL
+                      AND (expires_at IS NULL OR expires_at > now())
                     ORDER BY embedding <=> %s::vector
                     LIMIT %s
                     """,
@@ -443,6 +565,7 @@ class PostgresMemoryStore:
                         "id": row["id"],
                         "content": row["content"],
                         "kind": row["kind"],
+                        "expires_at": _iso(row["expires_at"]) if row.get("expires_at") else None,
                         "score": round(float(row["score"]), 4),
                     }
                     for row in rows
@@ -450,9 +573,10 @@ class PostgresMemoryStore:
 
             rows = conn.execute(
                 """
-                SELECT id, content, kind
+                SELECT id, content, kind, expires_at
                 FROM rag_memories
                 WHERE tenant_id = %s AND user_id = %s
+                  AND (expires_at IS NULL OR expires_at > now())
                 ORDER BY updated_at DESC
                 LIMIT %s
                 """,
@@ -464,6 +588,7 @@ class PostgresMemoryStore:
                 "id": row["id"],
                 "content": row["content"],
                 "kind": row["kind"],
+                "expires_at": _iso(row["expires_at"]) if row.get("expires_at") else None,
                 "score": round(lexical_score(query_text, row["content"]), 4),
             }
             for row in rows
@@ -481,9 +606,10 @@ class PostgresMemoryStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, content, kind
+                SELECT id, content, kind, expires_at
                 FROM rag_memories
                 WHERE tenant_id = %s AND user_id = %s AND id = ANY(%s)
+                  AND (expires_at IS NULL OR expires_at > now())
                 """,
                 (tenant_id, user_id, list(ids)),
             ).fetchall()
@@ -492,9 +618,70 @@ class PostgresMemoryStore:
                 "id": row["id"],
                 "content": row["content"],
                 "kind": row["kind"],
+                "expires_at": _iso(row["expires_at"]) if row.get("expires_at") else None,
             }
             for row in rows
         ]
+
+    def update(
+        self,
+        tenant_id: str,
+        user_id: str,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        kind: str | None = None,
+        expires_at: Any = _UNSET,
+    ) -> dict[str, Any] | None:  # pragma: no cover - real database only
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, content, kind, expires_at
+                FROM rag_memories
+                WHERE id = %s AND tenant_id = %s AND user_id = %s
+                """,
+                (memory_id, tenant_id, user_id),
+            ).fetchone()
+            if row is None:
+                return None
+            new_content = row["content"]
+            if content is not None:
+                cleaned = clean_content(content)
+                if cleaned:
+                    new_content = cleaned
+            new_kind = kind or row["kind"]
+            if expires_at is _UNSET:
+                if self._ttl_days > 0:
+                    new_expiry: Any = _default_expiry(self._ttl_days)
+                else:
+                    new_expiry = row.get("expires_at")
+            else:
+                new_expiry = expires_at or None
+            conn.execute(
+                """
+                UPDATE rag_memories
+                SET content = %s, normalized = %s, kind = %s,
+                    expires_at = %s, updated_at = now()
+                WHERE id = %s
+                """,
+                (new_content, new_content.lower(), new_kind, new_expiry, memory_id),
+            )
+        return {
+            "id": memory_id,
+            "content": new_content,
+            "kind": new_kind,
+            "expires_at": _iso(new_expiry) if new_expiry else None,
+        }
+
+    def delete(
+        self, tenant_id: str, user_id: str, memory_id: str
+    ) -> bool:  # pragma: no cover - real database only
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM rag_memories WHERE id = %s AND tenant_id = %s AND user_id = %s",
+                (memory_id, tenant_id, user_id),
+            )
+            return bool(cursor.rowcount)
 
     def iter_embeddings(
         self, batch_size: int = 500
@@ -522,9 +709,10 @@ class PostgresMemoryStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, content, kind
+                SELECT id, content, kind, expires_at
                 FROM rag_memories
                 WHERE tenant_id = %s AND user_id = %s
+                  AND (expires_at IS NULL OR expires_at > now())
                 ORDER BY updated_at DESC
                 LIMIT %s
                 """,
@@ -535,6 +723,7 @@ class PostgresMemoryStore:
                 "id": row["id"],
                 "content": row["content"],
                 "kind": row["kind"],
+                "expires_at": _iso(row["expires_at"]) if row.get("expires_at") else None,
                 "score": 0.0,
             }
             for row in rows
@@ -574,6 +763,7 @@ class QdrantMemoryStore:
         embedding_dim: int = 0,
         dedupe_threshold: float = 0.85,
         max_candidates: int = 300,
+        ttl_days: int = 0,
         content_store: Any | None = None,
         client: Any | None = None,
         ensure_collection: bool = True,
@@ -588,6 +778,7 @@ class QdrantMemoryStore:
             embedding_dim=0,
             dedupe_threshold=dedupe_threshold,
             max_candidates=max_candidates,
+            ttl_days=ttl_days,
         )
         self._client = client
         self._ready = False
@@ -789,6 +980,47 @@ class QdrantMemoryStore:
         self, tenant_id: str, user_id: str, limit: int
     ) -> list[dict[str, Any]]:
         return self._content.list(tenant_id, user_id, limit)
+
+    def update(
+        self,
+        tenant_id: str,
+        user_id: str,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        kind: str | None = None,
+        expires_at: Any = _UNSET,
+    ) -> dict[str, Any] | None:
+        row = self._content.update(
+            tenant_id,
+            user_id,
+            memory_id,
+            content=content,
+            kind=kind,
+            expires_at=expires_at,
+        )
+        if row is not None and kind and self._try_init():
+            try:
+                self._client.set_payload(
+                    collection_name=self._collection,
+                    payload={"kind": row["kind"]},
+                    points=[self.point_id(memory_id)],
+                )
+            except Exception as exc:  # noqa: BLE001 - content is already durable
+                logger.warning("qdrant memory payload sync failed: %s", exc)
+        return row
+
+    def delete(self, tenant_id: str, user_id: str, memory_id: str) -> bool:
+        deleted = self._content.delete(tenant_id, user_id, memory_id)
+        if deleted and self._try_init():
+            try:
+                self._client.delete(
+                    collection_name=self._collection,
+                    points_selector=[self.point_id(memory_id)],
+                )
+            except Exception as exc:  # noqa: BLE001 - content is already durable
+                logger.warning("qdrant memory delete failed: %s", exc)
+        return deleted
 
     def backfill(self, batch_size: int = 500) -> int:
         """Copy legacy pgvector embeddings into Qdrant (one-time migration)."""

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -76,6 +77,8 @@ type Gateway struct {
 	// guardrailPolicy is the process-level policy file shared with llm-gateway.
 	// It backs dry-run scans and the inherit view when a tenant has no override.
 	guardrailPolicy []byte
+	// searchCache memoizes /v1/search responses; nil disables caching.
+	searchCache SearchResultCache
 }
 
 // Option configures a Gateway at construction time.
@@ -169,6 +172,15 @@ func WithGuardrail(store GuardrailAdminStore) Option {
 	return func(g *Gateway) {
 		if store != nil {
 			g.guardrail = store
+		}
+	}
+}
+
+// WithSearchCache memoizes retrieval results until the KB index changes.
+func WithSearchCache(cache SearchResultCache) Option {
+	return func(g *Gateway) {
+		if cache != nil {
+			g.searchCache = cache
 		}
 	}
 }
@@ -486,6 +498,7 @@ func (g *Gateway) uploadJSON(c *gin.Context) {
 	}
 	if resp.GetCreated() {
 		g.recordUpload(c, kbID, body.FileSize)
+		g.invalidateSearchCache(ctx, p.TenantID, g.kbIndexID(c, kbID))
 	}
 	c.JSON(http.StatusAccepted, gin.H{
 		"task_id": resp.GetTaskId(),
@@ -622,6 +635,7 @@ func (g *Gateway) uploadMultipart(c *gin.Context) {
 	if resp.GetCreated() {
 		body["object_key"] = objectKey
 		g.recordUpload(c, kbID, header.Size)
+		g.invalidateSearchCache(ctx, principal.TenantID, g.kbIndexID(c, kbID))
 	} else if delErr := g.objects.Delete(ctx, objectKey); delErr != nil {
 		// Content dedup matched an existing task: the object we just stored is
 		// unreferenced, so remove it rather than leave an orphan.
@@ -733,7 +747,7 @@ func (g *Gateway) deleteTask(c *gin.Context) {
 	if !g.requireWritableKB(c) {
 		return
 	}
-	ctx, _ := g.callerContext(c)
+	ctx, principal := g.callerContext(c)
 	// Read the task first so the cascade delete can release its storage quota.
 	var prior *pb.GetTaskStatusResponse
 	if st, stErr := g.ingestion.GetTaskStatus(ctx, &pb.GetTaskStatusRequest{TaskId: c.Param("id"), KbId: kbID}); stErr == nil {
@@ -748,6 +762,7 @@ func (g *Gateway) deleteTask(c *gin.Context) {
 	if prior != nil && resp.GetObjectDeleted() {
 		g.releaseUpload(c, resp.GetKbId(), prior.GetFileSize())
 	}
+	g.invalidateSearchCache(ctx, principal.TenantID, g.kbIndexID(c, kbID))
 	c.JSON(http.StatusOK, gin.H{
 		"success":        resp.GetSuccess(),
 		"task_id":        c.Param("id"),
@@ -776,13 +791,14 @@ func (g *Gateway) reindexFile(c *gin.Context) {
 	if !g.requireWritableKB(c) {
 		return
 	}
-	ctx, _ := g.callerContext(c)
+	ctx, principal := g.callerContext(c)
 	resp, err := g.ingestion.ReindexTask(ctx, &pb.ReindexTaskRequest{TaskId: c.Param("id"), KbId: kbID})
 	if err != nil {
 		code, msg := grpcToHTTP(err)
 		c.JSON(code, gin.H{"error": msg})
 		return
 	}
+	g.invalidateSearchCache(ctx, principal.TenantID, g.kbIndexID(c, kbID))
 	c.JSON(http.StatusAccepted, gin.H{
 		"task_id": resp.GetTaskId(),
 		"status":  resp.GetStatus(),
@@ -888,6 +904,22 @@ func (g *Gateway) search(c *gin.Context) {
 	indexID := g.kbIndexID(c, kbID)
 	filters["kb_id"] = indexID
 	filters["tenant_id"] = principal.TenantID
+
+	cacheRequest, _ := json.Marshal(struct {
+		Query     string            `json:"query"`
+		Routes    []*pb.RecallRoute `json:"routes"`
+		Rerank    string            `json:"rerank"`
+		FinalTopN int32             `json:"final_top_n"`
+		Filters   map[string]string `json:"filters"`
+	}{body.Query, routes, body.Rerank, body.FinalTopN, filters})
+	if g.searchCache != nil {
+		if cached, hit := g.searchCache.Get(ctx, principal.TenantID, indexID, cacheRequest); hit {
+			g.recordQuery(c)
+			c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
+			return
+		}
+	}
+
 	resp, err := g.query.Search(ctx, &pb.SearchRequest{
 		Query:       body.Query,
 		Routes:      routes,
@@ -911,12 +943,20 @@ func (g *Gateway) search(c *gin.Context) {
 			"meta":     ch.GetMeta(),
 		})
 	}
-	c.JSON(http.StatusOK, gin.H{
+	payload, err := json.Marshal(gin.H{
 		"chunks":         chunks,
 		"trace_id":       resp.GetTraceId(),
 		"recall_count":   resp.GetRecallCount(),
 		"rerank_applied": resp.GetRerankApplied() == 1,
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if g.searchCache != nil {
+		g.searchCache.Set(ctx, principal.TenantID, indexID, cacheRequest, payload)
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
 }
 
 func (g *Gateway) traceStore() (tracing.TraceStore, bool) {

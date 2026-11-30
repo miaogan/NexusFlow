@@ -81,10 +81,25 @@ func Fuse(lists [][]Chunk, k int) []Chunk {
 				best[key] = c
 				continue
 			}
+			// Keep the provenance (content/meta/source) of the highest-scoring
+			// occurrence instead of whichever route happened to return first.
+			if c.Score > cur.Score {
+				if c.Content == "" {
+					c.Content = cur.Content
+				}
+				if len(c.Meta) == 0 {
+					c.Meta = cur.Meta
+				}
+				if c.Source == "" {
+					c.Source = cur.Source
+				}
+				best[key] = c
+				continue
+			}
 			if cur.Content == "" && c.Content != "" {
 				cur.Content = c.Content
 			}
-			if cur.Meta == nil && len(c.Meta) > 0 {
+			if len(cur.Meta) == 0 && len(c.Meta) > 0 {
 				cur.Meta = c.Meta
 			}
 			if cur.Source == "" {

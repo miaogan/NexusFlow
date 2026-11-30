@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from nexusflow_agents.agents.rag.core.config import get_settings
-from nexusflow_agents.agents.rag.graph import ChatGraph
+from nexusflow_agents.agents.rag.graph import ChatGraph, RetrievalOptions
 from nexusflow_agents.agents.rag.services.chat import ChatService
 from nexusflow_agents.agents.rag.services.corrected import HttpCorrectedAnswerProvider
 from nexusflow_agents.agents.rag.services.hub_agents import (
@@ -12,6 +12,7 @@ from nexusflow_agents.agents.rag.services.hub_agents import (
     HubSummarizer,
 )
 from nexusflow_agents.agents.rag.services.llm import AnswerGenerator
+from nexusflow_agents.agents.rag.services.query_plan import QueryPlanner
 from nexusflow_agents.agents.rag.services.reasoning import ReasoningLoop
 from nexusflow_agents.agents.rag.services.retrieval import GatewayRetriever
 from nexusflow_agents.agents.rag.services.skills import SkillRouter
@@ -50,7 +51,24 @@ def get_generator() -> AnswerGenerator:
 def get_chat_graph() -> ChatGraph:
     settings = get_settings()
     retriever = GatewayRetriever(settings.gateway_url, settings.search_timeout_seconds)
-    return ChatGraph(retriever, get_generator())
+    planner: QueryPlanner | None = None
+    if settings.llm_enabled:
+        planner = QueryPlanner(
+            settings.llm_base_url,
+            settings.llm_api_key,
+            settings.llm_model,
+            timeout_seconds=settings.query_plan_timeout_seconds,
+            max_queries=settings.multi_query_max,
+        )
+    options = RetrievalOptions(
+        multi_query_enabled=bool(planner) and settings.multi_query_enabled,
+        max_queries=settings.multi_query_max,
+        hyde_enabled=bool(planner) and settings.hyde_enabled,
+        hyde_min_results=settings.hyde_min_results,
+        score_threshold=settings.score_threshold,
+        adaptive_top_k=settings.adaptive_top_k_enabled,
+    )
+    return ChatGraph(retriever, get_generator(), planner=planner, options=options)
 
 
 @lru_cache

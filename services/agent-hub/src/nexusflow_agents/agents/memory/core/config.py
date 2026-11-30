@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     ivfflat_lists: int = 100
     ivfflat_probes: int = 10
 
+    # Default memory lifetime in days; 0 keeps memories forever. Explicit
+    # ``expires_at`` values always win, and writes refresh the default TTL.
+    ttl_days: int = 0
+
     top_k: int = 3
     max_content_chars: int = 300
     min_content_chars: int = 4

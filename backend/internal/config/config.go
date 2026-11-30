@@ -69,7 +69,9 @@ type Config struct {
 
 	StateDriver string
 	RedisAddr   string
-	MetricsAddr string
+	// SearchCacheTTL bounds how long /v1/search results are reused.
+	SearchCacheTTL time.Duration
+	MetricsAddr    string
 
 	// IdentityDriver selects the user/role store: memory | redis | postgres.
 	IdentityDriver string
@@ -253,6 +255,7 @@ func Load() Config {
 
 		StateDriver:         env("STATE_DRIVER", "memory"),
 		RedisAddr:           env("REDIS_ADDR", "127.0.0.1:6379"),
+		SearchCacheTTL:      envDuration("SEARCH_CACHE_TTL", 30*time.Second),
 		MetricsAddr:         env("METRICS_ADDR", ""),
 		IdentityDriver:      env("IDENTITY_DRIVER", "memory"),
 		IdentityDatabaseURL: env("IDENTITY_DATABASE_URL", ""),

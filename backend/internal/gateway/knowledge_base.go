@@ -114,12 +114,13 @@ func (g *Gateway) deleteKnowledgeBase(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "knowledge base service not configured"})
 		return
 	}
-	ctx, _ := g.callerContext(c)
+	ctx, principal := g.callerContext(c)
 	res, err := g.knowledgeBases.DeleteKnowledgeBase(ctx, &pb.DeleteKnowledgeBaseRequest{Id: c.Param("id")})
 	if err != nil {
 		writeIdentityError(c, err)
 		return
 	}
+	g.invalidateSearchCache(ctx, principal.TenantID, c.Param("id"))
 	c.JSON(http.StatusOK, gin.H{"success": res.GetSuccess()})
 }
 

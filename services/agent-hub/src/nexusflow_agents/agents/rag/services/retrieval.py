@@ -29,11 +29,12 @@ class GatewayRetriever:
         kb_id: str | None = None,
         filters: dict[str, str] | None = None,
         auth_header: str | None = None,
+        recall_multiplier: float = 1.0,
     ) -> tuple[list[dict[str, Any]], str | None]:
         headers = {"x-tenant-id": tenant_id}
         if auth_header:
             headers["Authorization"] = auth_header
-        recall = max(top_k * 4, 20)
+        recall = max(int(max(top_k * 4, 20) * max(1.0, recall_multiplier)), 20)
         payload: dict[str, Any] = {
             "query": query,
             "routes": [

@@ -155,6 +155,13 @@ func main() {
 	}
 	defer userConn.Close()
 
+	var searchCache gateway.SearchResultCache
+	if cache, cacheErr := gateway.NewRedisSearchCache(cfg.RedisAddr, cfg.SearchCacheTTL); cacheErr != nil {
+		logger.Warn("search cache unavailable, caching disabled", "error", cacheErr)
+	} else if cache != nil {
+		searchCache = cache
+	}
+
 	g := gateway.New(
 		pb.NewIngestionServiceClient(ingestConn),
 		pb.NewQueryServiceClient(queryConn),
@@ -181,6 +188,7 @@ func main() {
 		gateway.WithTracer(tracer),
 		gateway.WithGuardrail(guardStore),
 		gateway.WithGuardrailPolicy(guardPolicy),
+		gateway.WithSearchCache(searchCache),
 	)
 
 	srv := &http.Server{

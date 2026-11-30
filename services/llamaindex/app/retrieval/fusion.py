@@ -37,6 +37,13 @@ def rrf_fuse(lists: list[list[Chunk]], k: int = 60) -> list[Chunk]:
             if current is None:
                 best[key] = chunk
                 continue
+            # Keep the provenance of the highest-scoring occurrence.
+            if chunk.score > current.score:
+                chunk.content = chunk.content or current.content
+                chunk.meta = chunk.meta or current.meta
+                chunk.source = chunk.source or current.source
+                best[key] = chunk
+                continue
             if not current.content and chunk.content:
                 current.content = chunk.content
             if not current.meta and chunk.meta:

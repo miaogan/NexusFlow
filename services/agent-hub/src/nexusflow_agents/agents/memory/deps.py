@@ -24,7 +24,7 @@ def get_embedder() -> HttpEmbedder:
 def build_store(settings: Settings) -> MemoryStore:
     kind = settings.store_kind
     if kind == "memory":
-        return InMemoryMemoryStore(settings.dedupe_threshold)
+        return InMemoryMemoryStore(settings.dedupe_threshold, ttl_days=settings.ttl_days)
 
     if not settings.database_url.strip():
         raise ValueError(f"MEMORY_DRIVER={kind} requires MEMORY_DATABASE_URL")
@@ -39,6 +39,7 @@ def build_store(settings: Settings) -> MemoryStore:
             embedding_dim=settings.embedding_dim if settings.embedding_enabled else 0,
             dedupe_threshold=settings.dedupe_threshold,
             max_candidates=settings.max_recall_candidates,
+            ttl_days=settings.ttl_days,
         )
 
     if not settings.driver.strip():
@@ -51,6 +52,7 @@ def build_store(settings: Settings) -> MemoryStore:
         embedding_dim=settings.embedding_dim if settings.embedding_enabled else 0,
         dedupe_threshold=settings.dedupe_threshold,
         max_candidates=settings.max_recall_candidates,
+        ttl_days=settings.ttl_days,
         vector_index=settings.vector_index,
         vector_index_recreate=settings.vector_index_recreate,
         hnsw_m=settings.hnsw_m,

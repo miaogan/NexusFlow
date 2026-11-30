@@ -16,7 +16,17 @@ class MemoryItem(BaseModel):
     id: str = ""
     content: str
     kind: MemoryKind = "fact"
+    expires_at: str | None = None
     score: float = 0.0
+
+
+class UpdateMemoryRequest(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=128)
+    user_id: str = Field(min_length=1, max_length=128)
+    content: str | None = Field(default=None, max_length=8000)
+    kind: MemoryKind | None = None
+    expires_at: str | None = None
+    clear_expiry: bool = False
 
 
 class SearchRequest(BaseModel):

@@ -19,6 +19,16 @@ def test_rrf_dedupes_within_a_list():
     assert len(fused) == 1
 
 
+def test_rrf_keeps_highest_scoring_provenance():
+    low = Chunk("a", "low", score=0.2, meta={"route": "bm25"}, source="bm25")
+    high = Chunk("a", "high", score=0.9, meta={"route": "vector"}, source="vector")
+    fused = rrf_fuse([[low], [high]])
+    assert len(fused) == 1
+    assert fused[0].content == "high"
+    assert fused[0].source == "vector"
+    assert fused[0].meta == {"route": "vector"}
+
+
 def test_rrf_scores_are_monotonic():
     fused = rrf_fuse([[Chunk("a", "A"), Chunk("b", "B"), Chunk("c", "C")]])
     scores = [c.score for c in fused]

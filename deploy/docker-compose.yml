@@ -496,6 +496,13 @@ services:
       RAG_PII_ENABLED: ${RAG_PII_ENABLED:-false}
       RAG_PII_RESTORE_OUTPUT: ${RAG_PII_RESTORE_OUTPUT:-false}
       RAG_DEFAULT_TOP_K: "5"
+      # Query understanding: sub-query expansion / HyDE / adaptive thresholds.
+      RAG_MULTI_QUERY_ENABLED: ${RAG_MULTI_QUERY_ENABLED:-true}
+      RAG_MULTI_QUERY_MAX: ${RAG_MULTI_QUERY_MAX:-3}
+      RAG_HYDE_ENABLED: ${RAG_HYDE_ENABLED:-true}
+      RAG_HYDE_MIN_RESULTS: ${RAG_HYDE_MIN_RESULTS:-1}
+      RAG_SCORE_THRESHOLD: ${RAG_SCORE_THRESHOLD:-0}
+      RAG_ADAPTIVE_TOP_K_ENABLED: ${RAG_ADAPTIVE_TOP_K_ENABLED:-true}
       INTENT_LLM_BASE_URL: ${INTENT_LLM_BASE_URL:-}
       INTENT_LLM_API_KEY: ${INTENT_LLM_API_KEY:-}
       INTENT_LLM_MODEL: ${INTENT_LLM_MODEL:-deepseek-chat}
@@ -507,6 +514,8 @@ services:
       MEMORY_DATABASE_URL: postgresql://nexusflow:${POSTGRES_PASSWORD:-nexusflow}@postgres:5432/nexusflow
       MEMORY_QDRANT_URL: ${MEMORY_QDRANT_URL:-http://qdrant:6333}
       MEMORY_QDRANT_COLLECTION: ${MEMORY_QDRANT_COLLECTION:-nexusflow_memories}
+      # Default memory lifetime; 0 keeps memories indefinitely.
+      MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-0}
       MEMORY_LLM_BASE_URL: ${MEMORY_LLM_BASE_URL:-}
       MEMORY_LLM_API_KEY: ${MEMORY_LLM_API_KEY:-}
       MEMORY_LLM_MODEL: ${MEMORY_LLM_MODEL:-deepseek-chat}
@@ -582,6 +591,8 @@ services:
       MEMORY_DATABASE_URL: postgresql://nexusflow:${POSTGRES_PASSWORD:-nexusflow}@postgres:5432/nexusflow
       MEMORY_QDRANT_URL: ${MEMORY_QDRANT_URL:-http://qdrant:6333}
       MEMORY_QDRANT_COLLECTION: ${MEMORY_QDRANT_COLLECTION:-nexusflow_memories}
+      # Default memory lifetime; 0 keeps memories indefinitely.
+      MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-0}
       MEMORY_LLM_BASE_URL: ${MEMORY_LLM_BASE_URL:-}
       MEMORY_LLM_API_KEY: ${MEMORY_LLM_API_KEY:-}
       MEMORY_LLM_MODEL: ${MEMORY_LLM_MODEL:-deepseek-chat}

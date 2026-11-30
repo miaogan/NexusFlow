@@ -62,6 +62,49 @@ def test_store_search_ranks_lexically() -> None:
     assert store.search("t1", "u1", "完全无关的向量数据库", None, 3) == []
 
 
+def test_store_update_and_delete() -> None:
+    store = InMemoryMemoryStore()
+    store.upsert("t1", "u1", [{"content": "我叫小明", "kind": "profile"}])
+    memory_id = store.list("t1", "u1", 10)[0]["id"]
+
+    updated = store.update(
+        "t1", "u1", memory_id, content="我叫小明，做后端开发", kind="profile"
+    )
+    assert updated is not None
+    assert "后端" in updated["content"]
+
+    assert store.delete("t1", "u1", memory_id) is True
+    assert store.list("t1", "u1", 10) == []
+    assert store.delete("t1", "u1", memory_id) is False
+    assert store.update("t1", "u1", "missing", content="x") is None
+
+
+def test_store_hides_expired_and_uses_default_ttl() -> None:
+    store = InMemoryMemoryStore(ttl_days=1)
+    store.upsert("t1", "u1", [{"content": "短期记忆", "kind": "fact"}])
+    rows = store.list("t1", "u1", 10)
+    assert rows and rows[0]["expires_at"]
+
+    store.upsert(
+        "t1",
+        "u1",
+        [
+            {
+                "content": "已经过期的记忆",
+                "kind": "fact",
+                "expires_at": "2000-01-01T00:00:00+00:00",
+            }
+        ],
+    )
+    contents = [row["content"] for row in store.list("t1", "u1", 10)]
+    assert "已经过期的记忆" not in contents
+    assert store.search("t1", "u1", "过期", None, 5) == []
+
+    memory_id = rows[0]["id"]
+    cleared = store.update("t1", "u1", memory_id, expires_at=None)
+    assert cleared is not None and cleared["expires_at"] is None
+
+
 def test_extract_then_recall_graph() -> None:
     settings = _settings()
     store = InMemoryMemoryStore()

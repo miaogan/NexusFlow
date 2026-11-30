@@ -26,6 +26,17 @@ class Settings(BaseSettings):
     default_top_k: int = 5
     max_top_k: int = 50
 
+    # Query understanding and retrieval tuning. Multi-query expansion and HyDE
+    # require an LLM; they silently fall back when it is unavailable.
+    multi_query_enabled: bool = True
+    multi_query_max: int = 3
+    hyde_enabled: bool = True
+    hyde_min_results: int = 1
+    query_plan_timeout_seconds: float = 8.0
+    # Drop chunks below this rerank score; 0 disables the filter.
+    score_threshold: float = 0.0
+    adaptive_top_k_enabled: bool = True
+
     # Independent intent agent (LangGraph supervisor step). Empty or
     # unreachable -> fall back to knowledge QA so chat keeps working.
     intent_url: str = "http://127.0.0.1:8002"

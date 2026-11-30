@@ -1,9 +1,30 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+
+from nexusflow_agents.agents.rag.services.query_plan import QueryPlanner
+from nexusflow_agents.agents.rag.services.retrieval import RetrievalUnavailable
+from nexusflow_agents.agents.rag.services.retrieval_fusion import rrf_fuse
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RetrievalOptions:
+    """Chat-side retrieval tuning knobs (all safe to disable)."""
+
+    multi_query_enabled: bool = False
+    max_queries: int = 3
+    hyde_enabled: bool = False
+    hyde_min_results: int = 1
+    score_threshold: float = 0.0
+    adaptive_top_k: bool = True
 
 
 class RetrieverLike(Protocol):
@@ -16,6 +37,7 @@ class RetrieverLike(Protocol):
         kb_id: str | None = None,
         filters: dict[str, str] | None = None,
         auth_header: str | None = None,
+        recall_multiplier: float = 1.0,
     ) -> tuple[list[dict[str, Any]], str | None]: ...
 
 
@@ -86,9 +108,17 @@ class ChatState(TypedDict, total=False):
 class ChatGraph:
     """LangGraph pipeline: retrieve relevant chunks, then generate an answer."""
 
-    def __init__(self, retriever: RetrieverLike, generator: GeneratorLike) -> None:
+    def __init__(
+        self,
+        retriever: RetrieverLike,
+        generator: GeneratorLike,
+        planner: QueryPlanner | None = None,
+        options: RetrievalOptions | None = None,
+    ) -> None:
         self._retriever = retriever
         self._generator = generator
+        self._planner = planner
+        self._options = options or RetrievalOptions()
 
         builder = StateGraph(ChatState)
         builder.add_node("retrieve", self._retrieve)
@@ -118,7 +148,137 @@ class ChatGraph:
         filters: dict[str, str] | None = None,
         auth_header: str | None = None,
     ) -> dict[str, Any]:
-        """Retrieval step, exposed so the streaming path can reuse it."""
+        """Retrieval step, exposed so the streaming path can reuse it.
+
+        Multi-query expansion, HyDE and the widening retry all live here so the
+        synchronous and streaming paths share identical behaviour.
+        """
+        effective_top_k = self._adaptive_top_k(query, top_k)
+        queries = self._plan_queries(query)
+        lists, trace_id = self._search_many(
+            queries,
+            tenant_id=tenant_id,
+            top_k=effective_top_k,
+            kb_id=kb_id,
+            filters=filters,
+            auth_header=auth_header,
+        )
+        fused = rrf_fuse(lists, limit=effective_top_k)
+
+        if (
+            len(fused) < max(1, self._options.hyde_min_results)
+            and self._options.hyde_enabled
+            and self._planner is not None
+        ):
+            hypothetical = self._planner.hypothetical(query)
+            if hypothetical:
+                extra, hyde_trace = self._search(
+                    hypothetical,
+                    tenant_id=tenant_id,
+                    top_k=effective_top_k,
+                    kb_id=kb_id,
+                    filters=filters,
+                    auth_header=auth_header,
+                    recall_multiplier=1.5,
+                )
+                if extra:
+                    fused = rrf_fuse([*lists, extra], limit=effective_top_k)
+                    trace_id = trace_id or hyde_trace
+
+        if not fused:
+            # Widen once: larger candidate pool and no threshold. This covers
+            # short or ambiguous queries where the first pass is too strict.
+            widened, retry_trace = self._search(
+                query,
+                tenant_id=tenant_id,
+                top_k=effective_top_k,
+                kb_id=kb_id,
+                filters=filters,
+                auth_header=auth_header,
+                recall_multiplier=2.0,
+                apply_threshold=False,
+            )
+            fused = widened[:effective_top_k]
+            trace_id = trace_id or retry_trace
+
+        return {"chunks": fused, "trace_id": trace_id}
+
+    def _adaptive_top_k(self, query: str, top_k: int) -> int:
+        if not self._options.adaptive_top_k:
+            return top_k
+        length = len(query.strip())
+        if length <= 10:
+            return min(top_k + 2, 20)
+        if length >= 120:
+            return max(3, top_k - 1)
+        return top_k
+
+    def _plan_queries(self, query: str) -> list[str]:
+        if (
+            not self._options.multi_query_enabled
+            or self._options.max_queries <= 1
+            or self._planner is None
+        ):
+            return [query]
+        return self._planner.expand(query)
+
+    def _search_many(
+        self,
+        queries: list[str],
+        *,
+        tenant_id: str,
+        top_k: int,
+        kb_id: str | None,
+        filters: dict[str, str] | None,
+        auth_header: str | None,
+    ) -> tuple[list[list[dict[str, Any]]], str | None]:
+        if len(queries) == 1:
+            chunks, trace_id = self._search(
+                queries[0],
+                tenant_id=tenant_id,
+                top_k=top_k,
+                kb_id=kb_id,
+                filters=filters,
+                auth_header=auth_header,
+            )
+            return [chunks], trace_id
+
+        def run(one: str) -> tuple[list[dict[str, Any]], str | None] | None:
+            try:
+                return self._search(
+                    one,
+                    tenant_id=tenant_id,
+                    top_k=top_k,
+                    kb_id=kb_id,
+                    filters=filters,
+                    auth_header=auth_header,
+                )
+            except RetrievalUnavailable as exc:
+                logger.warning("sub-query retrieval failed: %s", exc)
+                return None
+
+        with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
+            results = list(pool.map(run, queries))
+        lists = [result[0] for result in results if result]
+        if not lists:
+            raise RetrievalUnavailable("retrieval failed for all sub-queries")
+        trace_id = next(
+            (result[1] for result in results if result and result[1]), None
+        )
+        return lists, trace_id
+
+    def _search(
+        self,
+        query: str,
+        *,
+        tenant_id: str,
+        top_k: int,
+        kb_id: str | None,
+        filters: dict[str, str] | None,
+        auth_header: str | None,
+        recall_multiplier: float = 1.0,
+        apply_threshold: bool = True,
+    ) -> tuple[list[dict[str, Any]], str | None]:
         chunks, trace_id = self._retriever.search(
             query=query,
             tenant_id=tenant_id,
@@ -126,8 +286,16 @@ class ChatGraph:
             kb_id=kb_id,
             filters=filters,
             auth_header=auth_header,
+            recall_multiplier=recall_multiplier,
         )
-        return {"chunks": chunks, "trace_id": trace_id}
+        threshold = self._options.score_threshold
+        if apply_threshold and threshold > 0:
+            chunks = [
+                chunk
+                for chunk in chunks
+                if float(chunk.get("score") or 0.0) >= threshold
+            ]
+        return chunks, trace_id
 
     def citations(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Structural citations derived from retrieved chunks (not parsed from
