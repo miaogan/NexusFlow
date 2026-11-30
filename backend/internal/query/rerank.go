@@ -19,6 +19,9 @@ const (
 	// RerankProtocolDashScope targets Aliyun DashScope's native text-rerank API:
 	// {model, input:{query, documents}, parameters:{top_n}} -> {output:{results}}
 	RerankProtocolDashScope = "dashscope"
+	// RerankProtocolTEI targets HuggingFace Text Embeddings Inference:
+	// {query, texts, raw_scores} -> [{index, score}]
+	RerankProtocolTEI = "tei"
 )
 
 // RerankerConfig configures the HTTP reranker.
@@ -89,7 +92,8 @@ func (r *HTTPReranker) Rerank(ctx context.Context, query string, chunks []Chunk,
 
 	var payload []byte
 	var err error
-	if r.Protocol == RerankProtocolDashScope {
+	switch r.Protocol {
+	case RerankProtocolDashScope:
 		payload, err = json.Marshal(map[string]any{
 			"model": r.Model,
 			"input": map[string]any{
@@ -101,7 +105,13 @@ func (r *HTTPReranker) Rerank(ctx context.Context, query string, chunks []Chunk,
 				"top_n":            topN,
 			},
 		})
-	} else {
+	case RerankProtocolTEI:
+		payload, err = json.Marshal(map[string]any{
+			"query":      query,
+			"texts":      docs,
+			"raw_scores": false,
+		})
+	default:
 		payload, err = json.Marshal(map[string]any{
 			"model":     r.Model,
 			"query":     query,
@@ -135,7 +145,8 @@ func (r *HTTPReranker) Rerank(ctx context.Context, query string, chunks []Chunk,
 	}
 
 	var results []rerankItem
-	if r.Protocol == RerankProtocolDashScope {
+	switch r.Protocol {
+	case RerankProtocolDashScope:
 		var out struct {
 			Output struct {
 				Results []rerankItem `json:"results"`
@@ -145,7 +156,19 @@ func (r *HTTPReranker) Rerank(ctx context.Context, query string, chunks []Chunk,
 			return nil, err
 		}
 		results = out.Output.Results
-	} else {
+	case RerankProtocolTEI:
+		var out []struct {
+			Index int     `json:"index"`
+			Score float64 `json:"score"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+			return nil, err
+		}
+		results = make([]rerankItem, 0, len(out))
+		for _, item := range out {
+			results = append(results, rerankItem{Index: item.Index, Score: item.Score})
+		}
+	default:
 		var out struct {
 			Results []rerankItem `json:"results"`
 		}

@@ -634,6 +634,57 @@ services:
     ports: ["3000:3000"]
     depends_on: [prometheus]
 
+  # Local GPU serving for embeddings and rerank (opt-in):
+  #   docker compose --env-file .env --profile local-models up -d local-embedding local-rerank
+  # TEI exposes OpenAI-compatible /v1/embeddings and a Cohere-style rerank API.
+  local-embedding:
+    profiles: ["local-models"]
+    image: ${LOCAL_MODELS_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cuda-1.9}
+    command:
+      - "--model-id"
+      - "${LOCAL_EMBEDDING_MODEL:-BAAI/bge-m3}"
+      - "--pooling"
+      - "cls"
+      - "--auto-truncate"
+      - "--max-client-batch-size"
+      - "32"
+    environment:
+      HF_HUB_ENABLE_HF_TRANSFER: "1"
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf-cache:/data
+    ports: ["${LOCAL_EMBEDDING_PORT:-8090}:80"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  local-rerank:
+    profiles: ["local-models"]
+    image: ${LOCAL_MODELS_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cuda-1.9}
+    command:
+      - "--model-id"
+      - "${LOCAL_RERANK_MODEL:-BAAI/bge-reranker-v2-m3}"
+      - "--auto-truncate"
+      - "--max-client-batch-size"
+      - "16"
+    environment:
+      HF_HUB_ENABLE_HF_TRANSFER: "1"
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf-cache:/data
+    ports: ["${LOCAL_RERANK_PORT:-8091}:80"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
 volumes:
   redis-data:
   qdrant-data:
@@ -641,3 +692,4 @@ volumes:
   postgres-data:
   objects:
   lightrag-data:
+  hf-cache:

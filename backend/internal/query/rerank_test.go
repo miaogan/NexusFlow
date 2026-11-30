@@ -86,6 +86,40 @@ func TestHTTPRerankerDashScopeProtocol(t *testing.T) {
 	}
 }
 
+func TestHTTPRerankerTEIProtocol(t *testing.T) {
+	var got map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[{"index":1,"score":0.91},{"index":0,"score":0.02}]`)
+	}))
+	defer server.Close()
+
+	reranker := NewHTTPReranker(RerankerConfig{
+		URL:      server.URL,
+		Model:    "BAAI/bge-reranker-v2-m3",
+		Protocol: RerankProtocolTEI,
+		Timeout:  time.Second,
+	})
+	out, err := reranker.Rerank(context.Background(), "怎么部署", []Chunk{
+		{ID: "a", Content: "alpha"},
+		{ID: "b", Content: "beta"},
+	}, 2)
+	if err != nil {
+		t.Fatalf("rerank: %v", err)
+	}
+	if len(out) != 2 || out[0].ID != "b" || out[0].Score != 0.91 {
+		t.Fatalf("out = %+v, want b first with score 0.91", out)
+	}
+	texts, _ := got["texts"].([]any)
+	if got["query"] != "怎么部署" || len(texts) != 2 || texts[0] != "alpha" {
+		t.Errorf("payload = %v", got)
+	}
+	if got["raw_scores"] != false {
+		t.Errorf("raw_scores = %v", got["raw_scores"])
+	}
+}
+
 func TestHTTPRerankerPoolTruncatesCandidates(t *testing.T) {
 	var docCount int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

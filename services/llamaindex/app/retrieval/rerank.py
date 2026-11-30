@@ -10,8 +10,9 @@ def rerank(query: str, chunks: list[Chunk], model: str, top_n: int) -> list[Chun
     """Call a Cross-Encoder rerank service. Raises on failure so the caller
     can degrade to RRF ordering (fail-open).
 
-    Supports two wire protocols: ``generic`` (bge / Cohere style, the original
-    payload) and ``dashscope`` (Aliyun text-rerank, authenticated bearer call).
+    Supports three wire protocols: ``generic`` (bge / Cohere style, the original
+    payload), ``dashscope`` (Aliyun text-rerank, authenticated bearer call) and
+    ``tei`` (HuggingFace Text Embeddings Inference ``/rerank``).
     """
     if not settings.rerank_url:
         raise RuntimeError("rerank url is not configured")
@@ -33,6 +34,8 @@ def rerank(query: str, chunks: list[Chunk], model: str, top_n: int) -> list[Chun
         }
         if settings.rerank_api_key:
             headers["Authorization"] = f"Bearer {settings.rerank_api_key}"
+    elif protocol == "tei":
+        payload = {"query": query, "texts": documents, "raw_scores": False}
     else:
         payload = {
             "model": model,
@@ -49,18 +52,20 @@ def rerank(query: str, chunks: list[Chunk], model: str, top_n: int) -> list[Chun
     )
     resp.raise_for_status()
     data = json.loads(resp.text)
-    items = (
-        (data.get("output") or {}).get("results", [])
-        if protocol == "dashscope"
-        else data.get("results", [])
-    )
+    if protocol == "dashscope":
+        items = (data.get("output") or {}).get("results", [])
+    elif protocol == "tei":
+        items = data if isinstance(data, list) else []
+    else:
+        items = data.get("results", [])
 
     reranked: list[Chunk] = []
     for item in items:
         idx = int(item.get("index", -1))
         if 0 <= idx < len(candidates):
             chunk = candidates[idx]
-            chunk.score = float(item.get("relevance_score", 0.0))
+            raw_score = item.get("score") if protocol == "tei" else item.get("relevance_score")
+            chunk.score = float(raw_score or 0.0)
             reranked.append(chunk)
     reranked.sort(key=lambda c: -c.score)
     return reranked[:top_n]

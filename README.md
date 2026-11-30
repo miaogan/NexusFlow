@@ -251,6 +251,14 @@ make up
 
 `make up` 会自动加载根目录 `.env`（gitignored）。端口冲突时可在 `.env` 覆盖 `GATEWAY_PUBLISH_PORT`（默认 8080）与 `POSTGRES_PUBLISH_PORT`（默认 5432）；MinIO / Prometheus / Grafana 属于可选 `extras` profile，需要时用 `docker compose --profile extras ...` 启用。
 
+没有云 Embedding / Rerank 额度时，可用本地 GPU 起 TEI（BAAI/bge-m3 + bge-reranker-v2-m3），再把 `.env` 的 embedding / rerank 地址指向这两个服务：
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml --profile local-models up -d local-embedding local-rerank
+```
+
+切换 embedding 模型后需重建向量与 LightRAG 图（重新入索引或清空 Qdrant 后重新上传）。
+
 | 入口 | 地址 |
 | --- | --- |
 | Web 画布 | http://localhost:8088 |

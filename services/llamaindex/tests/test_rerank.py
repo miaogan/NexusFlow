@@ -70,6 +70,23 @@ def test_dashscope_protocol_payload_and_auth(monkeypatch: pytest.MonkeyPatch) ->
     assert body["parameters"] == {"return_documents": False, "top_n": 1}
 
 
+def test_tei_protocol_payload_and_scores(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rerank_mod.settings, "rerank_protocol", "tei")
+    monkeypatch.setattr(rerank_mod.settings, "rerank_api_key", "")
+    monkeypatch.setattr(rerank_mod.settings, "rerank_pool", 0)
+    calls = _capture(
+        monkeypatch,
+        [{"index": 1, "score": 0.91}, {"index": 0, "score": 0.02}],
+    )
+
+    out = rerank("怎么部署", [Chunk("a", "A"), Chunk("b", "B")], "BAAI/bge-reranker-v2-m3", 2)
+
+    assert [c.chunk_id for c in out] == ["b", "a"]
+    assert out[0].score == 0.91
+    assert calls[0]["json"] == {"query": "怎么部署", "texts": ["A", "B"], "raw_scores": False}
+    assert calls[0]["headers"] is None
+
+
 def test_pool_truncates_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rerank_mod.settings, "rerank_protocol", "generic")
     monkeypatch.setattr(rerank_mod.settings, "rerank_api_key", "")
