@@ -164,8 +164,14 @@ func (w *Worker) ParseTask(ctx context.Context, taskID string) (string, parseOut
 	start := time.Now()
 	var doc mineru.Document
 	var parseErr error
+	fileType := strings.ToLower(strings.TrimSpace(task.Metadata["file_type"]))
 	for attempt := 1; attempt <= w.maxAttempts; attempt++ {
-		doc, parseErr = mineru.ParseDocument(ctx, w.client, task.ID, taskFileURL(task), task.Metadata["file_type"], w.pollInterval, w.maxPolls)
+		if fileType == "csv" || fileType == "xlsx" {
+			// Spreadsheets are converted locally into Markdown tables.
+			doc, parseErr = w.parseTableDocument(ctx, task)
+		} else {
+			doc, parseErr = mineru.ParseDocument(ctx, w.client, task.ID, taskFileURL(task), task.Metadata["file_type"], w.pollInterval, w.maxPolls)
+		}
 		if parseErr == nil {
 			break
 		}

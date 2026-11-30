@@ -105,7 +105,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 ### 3.1 知识库与文件
 
 - 顶部知识库切换器决定当前页面操作的命名空间；列表与检索都按当前知识库过滤。
-- “文件管理”支持上传 PDF、Word、Markdown、文本等格式。上传后任务进入“任务中心”，状态为 `PENDING → PARSING → INDEXING → COMPLETED`。
+- “文件管理”支持上传 PDF、Word、Markdown、文本、CSV 与 XLSX。表格文件由 processing-worker 本地转成 Markdown 表格（XLSX 每个 Sheet 一个二级标题），再进入统一切块与索引。上传后任务进入“任务中心”，状态为 `PENDING → PARSING → INDEXING → COMPLETED`。
 - 完成解析后，任务详情可以读取 MinerU 生成的布局 JSON（`layout.json`）与抽取图片；这些产物通过 `/v1/media` 受控读取。
 - “重建索引”使用已保存的 Markdown 重新切块与向量化，不需要重新解析原文件。
 - 上传前可在「处理工作流」中选择一条**分类为 `ingest`**、已发布且包含 `parse`/`index` 节点的工作流，由它接管本次文件的解析与索引；不选则使用默认流水线。
@@ -190,6 +190,8 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 | --- | --- | --- | --- | --- |
 | 问答 | 智能问答输入框上方的「会话工作流」 | 已发布、分类为 `chat` | 固定到当前会话，新建对话可更换 | `query`、`kb_id` |
 | 向量化 | 文件管理上传区的「处理工作流」 | 已发布、分类为 `ingest`，且含 `parse`/`index` | 仅本次上传的文件 | `task_id`、`kb_id`、`file_name`、`file_type` |
+
+知识库管理员可在「知识库管理」中设置**默认上传工作流**与**默认问答工作流**：上传或新建会话未显式选择时自动继承（标注「知识库默认」），用户仍可单次覆盖；默认工作流被取消发布或删除时自动回退系统默认行为。
 
 **问答**：选择工作流后，每次提问会先执行该工作流，把 `query` 节点的 `chunks`、SubAgent 节点的 `data` 以及 `context/answer/summary/text` 注入 RAG 的 system prompt。`query` 节点优先使用本次问题与知识库；单个工作流超过 8 秒或执行失败会自动跳过，不影响问答本身。回答中的 `[n]` 引用角标仍来自常规检索。会话记录会保存所选 `workflow_id`，重新打开历史会话时自动恢复；当前不支持包含 `human_approval` 的问答工作流。
 
@@ -356,7 +358,7 @@ curl -s -X POST $GATEWAY/v1/connectors/<connector_id>/sync -H "Authorization: Be
 
 ### 3.12 用量、审计与指标
 
-- “概览”展示任务数、存储/文件/问答配额使用情况；有 `workflow:run` 时还会显示最近工作流运行与待审批数量。
+- “概览”展示任务数、存储/文件/问答配额使用情况；顶部「系统运行模式与健康自检」会列出解析、索引、对话模型、状态存储、队列与沙箱当前是真实驱动还是演示降级，存在降级项时以琥珀色提示。有 `workflow:run` 时还会显示最近工作流运行与待审批数量。
 - “反馈审阅”（`user:read`）按正/负反馈筛选评分记录，或只看含人工纠错的记录，展示问题、回答、纠错与引用片段，便于持续改进检索与生成。
 - “审计日志”可按 `tool.call`、`approval.*`、`pii.mask` 等动作与时间范围查询，支持 100/200/500 条、10 秒自动刷新与 CSV 导出。
 - Gateway `GET /metrics` 提供 Prometheus 指标；`extras` profile 可启动 Prometheus 与 Grafana：

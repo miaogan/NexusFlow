@@ -137,6 +137,12 @@ func (r *RedisStore) UpdateKnowledgeBase(ctx context.Context, patch KnowledgeBas
 		existing.Name = name
 	}
 	existing.Description = patch.Description
+	if patch.SetDefaultIngestWorkflow {
+		existing.DefaultIngestWorkflowID = patch.DefaultIngestWorkflowID
+	}
+	if patch.SetDefaultChatWorkflow {
+		existing.DefaultChatWorkflowID = patch.DefaultChatWorkflowID
+	}
 	existing.UpdatedAt = time.Now()
 	payload, err := json.Marshal(existing)
 	if err != nil {

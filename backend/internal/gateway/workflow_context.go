@@ -51,20 +51,34 @@ func (g *Gateway) augmentChatWithWorkflow(c *gin.Context, body []byte) ([]byte, 
 		return body, true
 	}
 	var req struct {
-		Message    string `json:"message"`
-		KBID       string `json:"kb_id"`
-		WorkflowID string `json:"workflow_id"`
+		Message        string `json:"message"`
+		KBID           string `json:"kb_id"`
+		ConversationID string `json:"conversation_id"`
+		WorkflowID     string `json:"workflow_id"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.Message) == "" {
-		return body, true
-	}
-	workflowID := strings.TrimSpace(req.WorkflowID)
-	if workflowID == "" {
 		return body, true
 	}
 	kbID := strings.TrimSpace(req.KBID)
 	if kbID == "" {
 		kbID = "default"
+	}
+	workflowID := strings.TrimSpace(req.WorkflowID)
+	if workflowID == "" && strings.TrimSpace(req.ConversationID) == "" {
+		// 新建会话且未选择工作流时，继承知识库默认问答工作流。
+		if inherited := g.defaultChatWorkflowID(c, kbID); inherited != "" {
+			workflowID = inherited
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err == nil {
+				payload["workflow_id"] = inherited
+				if merged, err := json.Marshal(payload); err == nil {
+					body = merged
+				}
+			}
+		}
+	}
+	if workflowID == "" {
+		return body, true
 	}
 	text, err := g.chatWorkflowContext(c, workflowID, kbID, req.Message)
 	if err != nil {

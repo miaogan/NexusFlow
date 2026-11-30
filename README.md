@@ -294,7 +294,7 @@ MINERU_TIER=standard
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build processing-worker
 ```
 
-本地 API 未启用认证时 `MINERU_API_KEY` 留空；PDF/图片档位可设为 `flash/basic/standard/advanced`，取决于服务端开放能力。Worker 从与 Gateway 共享的 `OBJECT_STORE_DIR` 流式上传文件，不要求 MinerU 能访问 `OBJECT_STORE_BASE` 中的 MinIO 地址。TXT/Markdown 直接保留原文，PDF/DOCX/HTML 交给 MinerU；V1 结果 ZIP 中的 Markdown 再进入 LlamaIndex 切块与索引。
+本地 API 未启用认证时 `MINERU_API_KEY` 留空；PDF/图片档位可设为 `flash/basic/standard/advanced`，取决于服务端开放能力。Worker 从与 Gateway 共享的 `OBJECT_STORE_DIR` 流式上传文件，不要求 MinerU 能访问 `OBJECT_STORE_BASE` 中的 MinIO 地址。TXT/Markdown 直接保留原文，PDF/DOCX/HTML 交给 MinerU，CSV/XLSX 由 processing-worker 本地转成 Markdown 表格；V1 结果 ZIP 中的 Markdown 再进入 LlamaIndex 切块与索引。
 
 运行真机验收：
 
@@ -379,6 +379,7 @@ PENDING → FETCHED → PARSING → PARSED → CHUNKED → EMBEDDED → INDEXED 
 | PATCH/DELETE | `/v1/knowledge-bases/:id` | `kb:read` + 服务端校验 `kb:admin` | 改名 / 删除知识库 |
 | GET/POST/DELETE | `/v1/knowledge-bases/:id/permissions` | `kb:read` + 服务端校验 `kb:admin` | 列出 / 授权 / 撤销 |
 | GET | `/v1/usage` | `usage:read` | 租户用量、配额与余量 |
+| GET | `/v1/system/capabilities` | 登录态 | 运行模式与解析/索引/模型/存储/队列/沙箱的真实或降级状态 |
 | DELETE | `/v1/files/:id` | `file:delete` + `kb:editor` | 级联删除对象、向量与任务 |
 | POST | `/v1/files/:id/reindex` | `task:write` + `kb:editor` | 从已解析内容重建索引 |
 | GET/POST | `/v1/connectors` | `kb:write` | 外部数据源连接器列表 / 创建（配置加密存储） |
@@ -513,6 +514,7 @@ print(result["chunks"][0]["content"])
 | `GET /v1/audit` | `trace:read` | 工具 / 审批 / PII 审计查询，支持 `since` / `until`（RFC3339 或 unix 秒） |
 | `POST /v1/call` | agent 分支恒可用；tool 分支需 `AGENT_HUB_TOOLS_ENABLED` 或 `AGENT_HUB_WORKFLOW_ENABLED` | Hub 内部通用调用（供 DAG `agent` 节点与 Sandbox SubAgent 使用） |
 | `GET /v1/tools` | `AGENT_HUB_TOOLS_ENABLED` 或 `AGENT_HUB_WORKFLOW_ENABLED` | 工具契约列表 |
+| `PATCH /v1/knowledge-bases/:id` | `kb:admin` | 更新名称/描述，并可设置 `default_ingest_workflow_id` / `default_chat_workflow_id` |
 | `POST /v1/agents/{name}/call` | `search:use`；sandbox agent 另需 `sandbox:execute` | Gateway 调用自定义 SubAgent |
 | `POST /v1/sandbox/callback/search` | 沙箱作用域令牌 | 沙箱脚本检索（仅令牌内 `kb_ids`） |
 | `POST /v1/sandbox/callback/tools/{name}` | 沙箱作用域令牌 | 沙箱脚本调用白名单工具（当前 `search.query`） |
@@ -750,14 +752,14 @@ make e2e-demo      # 全流程验证并刷新 docs/e2e-evidence.md
 
 ## 当前实现边界
 
-- `MINERU_TARGET` 为空时使用内置 Mock 解析器；对 txt/md/csv/json 等文本类文件会回显真实内容，使"上传 → 检索"闭环可演示。配置真实 MinerU 4.x 时使用官方 V1 Tasks 协议；Worker 还需通过 `OBJECT_STORE_DIR` / `OBJECT_STORE_BASE` 读取共享对象卷，TXT/Markdown 原文直读，PDF/DOCX/HTML 由 MinerU 解析。
+- `MINERU_TARGET` 为空时使用内置 Mock 解析器；对 txt/md/json 等文本类文件会回显真实内容，使"上传 → 检索"闭环可演示。CSV/XLSX 不依赖 MinerU，由 processing-worker 直接用纯 Go 转成 Markdown 表格（XLSX 逐 Sheet 输出 `## Sheet: <name>`）后复用同一索引链路。配置真实 MinerU 4.x 时使用官方 V1 Tasks 协议；Worker 还需通过 `OBJECT_STORE_DIR` / `OBJECT_STORE_BASE` 读取共享对象卷，TXT/Markdown 原文直读，PDF/DOCX/HTML 由 MinerU 解析。
 - 单进程 dev-all 模式下，上传文件经解析、切块后写入共享内存索引（DocStore），检索可命中真实上传内容，任务状态推进至 COMPLETED。独立部署时 `processing-worker` 调 LlamaIndex `/v1/index` 写入 Qdrant，`query-service` 的 vector/bm25/graph 三路召回均走 LlamaIndex（`LLAMAINDEX_URL`）；`dev-all` 仍保留内存实现以便零依赖演示。
 - LlamaIndex Service 的切块、索引与检索依赖 Qdrant 与 Embedding API Key；未配置时相关接口返回 503。
 - K8s HPA 使用自定义指标 `nexusflow_queue_length`，需部署 prometheus-adapter 将指标转换为 Custom Metrics API。
 - 设计文档中的 NL2SQL 章节已落地为 `nl2sql` 工作流节点（只读 SQL 护栏 + 可选 LLM 生成）；LightRAG 图谱检索已落地为 `graph` 召回路由：LlamaIndex 提供 `/v1/graph/extract` 抽取接口与 `/v1/search` 的 graph 子路由（配置 `LLAMAINDEX_LLM_*` 时用 LLM 抽取实体/关系，否则或调用失败时自动退化为共现词图），Go 侧 `LlamaIndexRetriever` 将三路结果统一接入 RRF。长期记忆与 intent / summary 已合并到 `agent-hub`（默认 in-process，可用 `ROLE` 拆分）：记忆正文在 Postgres，向量在 Qdrant，两者职责分离。（可观测性 / Langfuse 导出与 dev trace viewer 已实现，见上节。）
 - 用户与角色支持三种存储：`memory`（dev-all 单进程默认）、`redis`（`IDENTITY_DRIVER=redis`）与 `postgres`（`IDENTITY_DRIVER=postgres` + `IDENTITY_DATABASE_URL`），后两者供独立部署的 Auth / User 服务跨进程共享；postgres 启动时自动建表并复用内置角色种子。Compose 真机冒烟已验证自动建表、种子管理员登录及 Gateway 身份读取。
 - 登出通过令牌吊销名单即时生效：JWT 携带 `jti`，登出时将该 id 写入 `TOKEN_BLACKLIST_DRIVER`（`memory` 单进程 / `redis` 供 gateway 与 auth-service 共享）并设置剩余有效期 TTL；网关在每次鉴权时拦截已吊销的 access token，auth-service 在 validate/refresh 时拒绝已吊销的 refresh token。Redis 不可用时自动降级为内存名单并告警。
-- 运行轨迹的细粒度阶段计时与 tool 事件来自当前前端的流式会话；重新打开历史会话时按消息重建粗粒度大纲（意图 / 检索 / 生成），只有子 Agent 的调用窗口与内部 `steps` 来自持久化记录。子 Agent 未上报 `steps` 时，调试器无法展开其内部循环，只能显示调用窗口与沙箱执行元数据。
+- 运行轨迹在流式问答结束时落库：意图、阶段、工具调用、审批等事件写入 `rag_messages.trace_events`（带毫秒时间戳，最多 200 条），重新打开历史会话时按这些事件重建与实时一致的运行图；子 Agent 的调用窗口与内部 `steps` 同样来自持久化记录。子 Agent 未上报 `steps` 时，调试器只能显示调用窗口与沙箱执行元数据，无法展开其内部循环。
 - 工具调用、审批、审计与工作流运行状态默认仍为进程内实现（`ToolService` / `ApprovalService` / `AuditLog` / `MemoryRunStore`），重启会丢失；生产多副本按需开启 `AGENT_HUB_APPROVAL_DRIVER=postgres`、`AGENT_HUB_AUDIT_DRIVER=postgres`（`AGENT_HUB_STATE_DATABASE_URL`）与 `WORKFLOW_RUN_STORE_DRIVER=postgres`（`WORKFLOW_RUN_DATABASE_URL`），分别落库 `agent_approvals` / `audit_logs` 与 `workflow_executions` / `workflow_approvals`。`audit_logs` 建议按月分区并配置保留策略。
 - MCP 支持 Streamable HTTP（`POST /mcp`，可返回 JSON 或单次 SSE；`GET /mcp` 通知流；`DELETE /mcp` 结束会话）、旧版 HTTP+SSE（`GET /mcp/sse` + `POST /mcp/messages`）与 stdio（`python -m nexusflow_agents.mcp.stdio`），均复用同一套分发：`initialize`、`tools/list|call`、`resources/list|templates/list|read|subscribe|unsubscribe`、`prompts/list|get`。资源为只读视图（`nexusflow://agents`、`nexusflow://skills`、`nexusflow://tools` 及单条模板），订阅后由 `GET /mcp` 轮询快照并推送 `notifications/resources/updated`，资源目录变化时推送 `notifications/resources/list_changed`；提示词为 Hub 内置模板（`rag_answer` / `summarize` / `intent_classify`）。`AGENT_HUB_MCP_SESSION_DRIVER=postgres` 时会话存在性/租户/订阅写入共享 `mcp_sessions`，跨副本可续接同一会话（SSE 流仍绑定当前副本），并按 `AGENT_HUB_MCP_SESSION_TTL_SECONDS` 清理空闲会话；默认 memory 驱动为单副本模式。外部工具默认 `risk=external` 且需审批，`sandbox.execute` 默认不通过 MCP 暴露（`AGENT_HUB_MCP_ALLOW_SANDBOX` 显式开启）。
 - 推理模式的生成轮按 token 增量下发，工具调用阶段的内容会被抑制；`tool_call` / `tool_result` 逐条下发，工具在独立线程执行并受 `AGENT_HUB_REASONING_TOOL_TIMEOUT_SECONDS` 限制，执行期间按 `AGENT_HUB_REASONING_TOOL_PROGRESS_SECONDS` 发送 `tool_progress`，超时发送 `tool_timeout` 并把失败结果交回模型。预算耗尽或工具异常回退普通生成时，最终回答仍以单个 `token` 事件下发。

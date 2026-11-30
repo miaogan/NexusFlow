@@ -15,6 +15,7 @@ import {
   getConversation,
   hasPermission,
   listConversations,
+  listKnowledgeBases,
   listWorkflowDefinitions,
   submitFeedback,
   truncateConversation,
@@ -218,6 +219,7 @@ export default function Chat() {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [workflowID, setWorkflowID] = useState("");
   const [workflowLocked, setWorkflowLocked] = useState(false);
+  const [defaultChatWF, setDefaultChatWF] = useState("");
   const [convTotal, setConvTotal] = useState(0);
   const [convLoading, setConvLoading] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -338,6 +340,27 @@ export default function Chat() {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    listKnowledgeBases()
+      .then((res) => {
+        if (!alive) return;
+        const kb = res.knowledge_bases.find((item) => item.id === kbID);
+        setDefaultChatWF(kb?.default_chat_workflow_id ?? "");
+      })
+      .catch(() => alive && setDefaultChatWF(""));
+    return () => {
+      alive = false;
+    };
+  }, [kbID]);
+
+  // 新会话未手动选择时，默认选中知识库绑定且仍已发布的问答工作流。
+  useEffect(() => {
+    if (activeId || workflowLocked || !defaultChatWF) return;
+    if (!workflows.some((definition) => definition.id === defaultChatWF)) return;
+    setWorkflowID(defaultChatWF);
+  }, [activeId, workflowLocked, defaultChatWF, workflows]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
@@ -1352,7 +1375,9 @@ export default function Chat() {
                     { value: "", label: "自动（按问题判断节点与工具）" },
                     ...workflows.map((definition) => ({
                       value: definition.id,
-                      label: `手动编排 · ${definition.name} v${definition.version}`,
+                      label: `手动编排 · ${definition.name} v${definition.version}${
+                        definition.id === defaultChatWF ? "（知识库默认）" : ""
+                      }`,
                     })),
                     ...(workflowID && !workflows.some((item) => item.id === workflowID)
                       ? [{ value: workflowID, label: "已选工作流（不可用或未发布）" }]

@@ -37,7 +37,7 @@ const maxUploadBytes = 100 << 20 // 100 MiB
 // allowedUploadTypes mirrors the parsing stage's accepted formats. Validate
 // before storing so rejected uploads never leave orphan objects behind.
 var allowedUploadTypes = map[string]struct{}{
-	"pdf": {}, "docx": {}, "txt": {}, "md": {}, "html": {},
+	"pdf": {}, "docx": {}, "txt": {}, "md": {}, "html": {}, "csv": {}, "xlsx": {},
 }
 
 type Gateway struct {
@@ -302,6 +302,8 @@ func (g *Gateway) Router() *gin.Engine {
 	v1.POST("/workflows/runs/:id/approve", RequirePermission("workflow:run"), g.workflowApprove)
 	v1.POST("/workflows/runs/:id/resume", RequirePermission("workflow:run"), g.workflowResume)
 	v1.GET("/me", g.me)
+	// Runtime mode and degradation self-check for the console overview.
+	v1.GET("/system/capabilities", g.systemCapabilities)
 
 	// Tenant API keys for external integrations. The plaintext key is returned
 	// only once at issuance; listings expose the display prefix.
@@ -513,6 +515,9 @@ func (g *Gateway) uploadMultipart(c *gin.Context) {
 		if !ok {
 			return
 		}
+	} else if def := g.defaultIngestWorkflow(c, kbID); def != nil {
+		// 未选择工作流时继承知识库默认；配置失效则回退系统流水线。
+		workflowDef, workflowID = def, def.ID
 	}
 	principal, _ := tenant.From(c.Request.Context())
 	uploadID := uuid.NewString()

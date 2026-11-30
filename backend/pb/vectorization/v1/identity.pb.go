@@ -310,21 +310,23 @@ func (x *PermissionInfo) GetDescription() string {
 }
 
 type KnowledgeBaseInfo struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	TenantId       string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	Name           string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Description    string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
-	CreatedAt      string                 `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt      string                 `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	Role           string                 `protobuf:"bytes,7,opt,name=role,proto3" json:"role,omitempty"`     // 调用者在该库的有效角色：kb:admin / kb:editor / kb:viewer
-	Status         string                 `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"` // ACTIVE / ARCHIVED / DELETING
-	CreatedBy      string                 `protobuf:"bytes,9,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
-	EmbeddingModel string                 `protobuf:"bytes,10,opt,name=embedding_model,json=embeddingModel,proto3" json:"embedding_model,omitempty"`
-	SourceKbId     string                 `protobuf:"bytes,11,opt,name=source_kb_id,json=sourceKbId,proto3" json:"source_kb_id,omitempty"` // 非空表示引用型：复用该源知识库的向量集合
-	ReadOnly       bool                   `protobuf:"varint,12,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`        // 引用型知识库不可上传/删除/重建索引
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Id                      string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	TenantId                string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Name                    string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Description             string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
+	CreatedAt               string                 `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt               string                 `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	Role                    string                 `protobuf:"bytes,7,opt,name=role,proto3" json:"role,omitempty"`     // 调用者在该库的有效角色：kb:admin / kb:editor / kb:viewer
+	Status                  string                 `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"` // ACTIVE / ARCHIVED / DELETING
+	CreatedBy               string                 `protobuf:"bytes,9,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	EmbeddingModel          string                 `protobuf:"bytes,10,opt,name=embedding_model,json=embeddingModel,proto3" json:"embedding_model,omitempty"`
+	SourceKbId              string                 `protobuf:"bytes,11,opt,name=source_kb_id,json=sourceKbId,proto3" json:"source_kb_id,omitempty"`                                          // 非空表示引用型：复用该源知识库的向量集合
+	ReadOnly                bool                   `protobuf:"varint,12,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`                                                 // 引用型知识库不可上传/删除/重建索引
+	DefaultIngestWorkflowId string                 `protobuf:"bytes,13,opt,name=default_ingest_workflow_id,json=defaultIngestWorkflowId,proto3" json:"default_ingest_workflow_id,omitempty"` // 上传未指定工作流时自动应用
+	DefaultChatWorkflowId   string                 `protobuf:"bytes,14,opt,name=default_chat_workflow_id,json=defaultChatWorkflowId,proto3" json:"default_chat_workflow_id,omitempty"`       // 新会话未指定工作流时自动绑定
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *KnowledgeBaseInfo) Reset() {
@@ -439,6 +441,20 @@ func (x *KnowledgeBaseInfo) GetReadOnly() bool {
 		return x.ReadOnly
 	}
 	return false
+}
+
+func (x *KnowledgeBaseInfo) GetDefaultIngestWorkflowId() string {
+	if x != nil {
+		return x.DefaultIngestWorkflowId
+	}
+	return ""
+}
+
+func (x *KnowledgeBaseInfo) GetDefaultChatWorkflowId() string {
+	if x != nil {
+		return x.DefaultChatWorkflowId
+	}
+	return ""
 }
 
 type KnowledgeBasePermissionInfo struct {
@@ -1039,12 +1055,17 @@ func (x *ResolveKnowledgeBaseResponse) GetSourceKbId() string {
 }
 
 type UpdateKnowledgeBaseRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"` // 空表示不改
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Id          string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name        string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"` // 空表示不改
+	Description string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	// set_* 为 true 时写入 default_*（空字符串表示清空），否则保持原值。
+	DefaultIngestWorkflowId  string `protobuf:"bytes,4,opt,name=default_ingest_workflow_id,json=defaultIngestWorkflowId,proto3" json:"default_ingest_workflow_id,omitempty"`
+	SetDefaultIngestWorkflow bool   `protobuf:"varint,5,opt,name=set_default_ingest_workflow,json=setDefaultIngestWorkflow,proto3" json:"set_default_ingest_workflow,omitempty"`
+	DefaultChatWorkflowId    string `protobuf:"bytes,6,opt,name=default_chat_workflow_id,json=defaultChatWorkflowId,proto3" json:"default_chat_workflow_id,omitempty"`
+	SetDefaultChatWorkflow   bool   `protobuf:"varint,7,opt,name=set_default_chat_workflow,json=setDefaultChatWorkflow,proto3" json:"set_default_chat_workflow,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *UpdateKnowledgeBaseRequest) Reset() {
@@ -1096,6 +1117,34 @@ func (x *UpdateKnowledgeBaseRequest) GetDescription() string {
 		return x.Description
 	}
 	return ""
+}
+
+func (x *UpdateKnowledgeBaseRequest) GetDefaultIngestWorkflowId() string {
+	if x != nil {
+		return x.DefaultIngestWorkflowId
+	}
+	return ""
+}
+
+func (x *UpdateKnowledgeBaseRequest) GetSetDefaultIngestWorkflow() bool {
+	if x != nil {
+		return x.SetDefaultIngestWorkflow
+	}
+	return false
+}
+
+func (x *UpdateKnowledgeBaseRequest) GetDefaultChatWorkflowId() string {
+	if x != nil {
+		return x.DefaultChatWorkflowId
+	}
+	return ""
+}
+
+func (x *UpdateKnowledgeBaseRequest) GetSetDefaultChatWorkflow() bool {
+	if x != nil {
+		return x.SetDefaultChatWorkflow
+	}
+	return false
 }
 
 type DeleteKnowledgeBaseRequest struct {
@@ -2595,7 +2644,7 @@ const file_vectorization_v1_identity_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\"D\n" +
 	"\x0ePermissionInfo\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12 \n" +
-	"\vdescription\x18\x02 \x01(\tR\vdescription\"\xe7\x02\n" +
+	"\vdescription\x18\x02 \x01(\tR\vdescription\"\xdd\x03\n" +
 	"\x11KnowledgeBaseInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x12\n" +
@@ -2613,7 +2662,9 @@ const file_vectorization_v1_identity_proto_rawDesc = "" +
 	" \x01(\tR\x0eembeddingModel\x12 \n" +
 	"\fsource_kb_id\x18\v \x01(\tR\n" +
 	"sourceKbId\x12\x1b\n" +
-	"\tread_only\x18\f \x01(\bR\breadOnly\"\xe0\x01\n" +
+	"\tread_only\x18\f \x01(\bR\breadOnly\x12;\n" +
+	"\x1adefault_ingest_workflow_id\x18\r \x01(\tR\x17defaultIngestWorkflowId\x127\n" +
+	"\x18default_chat_workflow_id\x18\x0e \x01(\tR\x15defaultChatWorkflowId\"\xe0\x01\n" +
 	"\x1bKnowledgeBasePermissionInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x13\n" +
@@ -2661,11 +2712,15 @@ const file_vectorization_v1_identity_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
 	"\fsource_kb_id\x18\x03 \x01(\tR\n" +
-	"sourceKbId\"b\n" +
+	"sourceKbId\"\xd2\x02\n" +
 	"\x1aUpdateKnowledgeBaseRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\",\n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12;\n" +
+	"\x1adefault_ingest_workflow_id\x18\x04 \x01(\tR\x17defaultIngestWorkflowId\x12=\n" +
+	"\x1bset_default_ingest_workflow\x18\x05 \x01(\bR\x18setDefaultIngestWorkflow\x127\n" +
+	"\x18default_chat_workflow_id\x18\x06 \x01(\tR\x15defaultChatWorkflowId\x129\n" +
+	"\x19set_default_chat_workflow\x18\a \x01(\bR\x16setDefaultChatWorkflow\",\n" +
 	"\x1aDeleteKnowledgeBaseRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"c\n" +
 	"\x15KnowledgeBaseResponse\x12J\n" +

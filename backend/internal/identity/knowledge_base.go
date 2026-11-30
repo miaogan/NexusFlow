@@ -55,10 +55,16 @@ type KnowledgeBase struct {
 	EmbeddingModel string         `json:"embedding_model"`
 	ChunkStrategy  map[string]any `json:"chunk_strategy,omitempty"`
 	SourceKBID     string         `json:"source_kb_id,omitempty"`
-	Status         string         `json:"status"`
-	CreatedBy      string         `json:"created_by"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	// Optional workflow defaults; empty means "use the system pipeline / per-turn choice".
+	DefaultIngestWorkflowID string `json:"default_ingest_workflow_id,omitempty"`
+	DefaultChatWorkflowID   string `json:"default_chat_workflow_id,omitempty"`
+	// Update flags: distinguish "leave unchanged" from "clear to empty".
+	SetDefaultIngestWorkflow bool      `json:"-"`
+	SetDefaultChatWorkflow   bool      `json:"-"`
+	Status                   string    `json:"status"`
+	CreatedBy                string    `json:"created_by"`
+	CreatedAt                time.Time `json:"created_at"`
+	UpdatedAt                time.Time `json:"updated_at"`
 }
 
 // KnowledgeBasePermission binds a user or role to one knowledge base with a
@@ -277,9 +283,18 @@ func (s *KnowledgeBaseService) UpdateKnowledgeBase(ctx context.Context, req *pb.
 	if err := s.requireRole(ctx, tenantID, id, KBRoleAdmin); err != nil {
 		return nil, err
 	}
-	kb, err := s.store.UpdateKnowledgeBase(ctx, KnowledgeBase{
+	patch := KnowledgeBase{
 		ID: id, TenantID: tenantID, Name: req.GetName(), Description: req.GetDescription(),
-	})
+	}
+	if req.GetSetDefaultIngestWorkflow() {
+		patch.DefaultIngestWorkflowID = strings.TrimSpace(req.GetDefaultIngestWorkflowId())
+		patch.SetDefaultIngestWorkflow = true
+	}
+	if req.GetSetDefaultChatWorkflow() {
+		patch.DefaultChatWorkflowID = strings.TrimSpace(req.GetDefaultChatWorkflowId())
+		patch.SetDefaultChatWorkflow = true
+	}
+	kb, err := s.store.UpdateKnowledgeBase(ctx, patch)
 	if err != nil {
 		return nil, toStatus(err)
 	}
@@ -468,6 +483,8 @@ func knowledgeBaseToPB(kb KnowledgeBase, role string) *pb.KnowledgeBaseInfo {
 		CreatedAt: kb.CreatedAt.Format(time.RFC3339), UpdatedAt: kb.UpdatedAt.Format(time.RFC3339),
 		Role: role, Status: statusValue, CreatedBy: kb.CreatedBy, EmbeddingModel: kb.EmbeddingModel,
 		SourceKbId: kb.SourceKBID, ReadOnly: kb.SourceKBID != "",
+		DefaultIngestWorkflowId: kb.DefaultIngestWorkflowID,
+		DefaultChatWorkflowId:   kb.DefaultChatWorkflowID,
 	}
 }
 
@@ -579,6 +596,12 @@ func (m *MemoryStore) UpdateKnowledgeBase(_ context.Context, patch KnowledgeBase
 		m.kbNames[indexKey] = existing.ID
 	}
 	existing.Description = patch.Description
+	if patch.SetDefaultIngestWorkflow {
+		existing.DefaultIngestWorkflowID = patch.DefaultIngestWorkflowID
+	}
+	if patch.SetDefaultChatWorkflow {
+		existing.DefaultChatWorkflowID = patch.DefaultChatWorkflowID
+	}
 	existing.UpdatedAt = time.Now()
 	return copyKnowledgeBase(*existing), nil
 }

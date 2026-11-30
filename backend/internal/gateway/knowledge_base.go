@@ -11,10 +11,13 @@ import (
 )
 
 type knowledgeBaseReq struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
 	// SourceKBID creates a reference KB that reuses another KB's vectors.
 	SourceKBID string `json:"source_kb_id"`
+	// Optional workflow defaults. Pointers distinguish "absent" from "clear".
+	DefaultIngestWorkflowID *string `json:"default_ingest_workflow_id"`
+	DefaultChatWorkflowID   *string `json:"default_chat_workflow_id"`
 }
 
 type knowledgeBasePermissionReq struct {
@@ -47,9 +50,16 @@ func (g *Gateway) createKnowledgeBase(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	name, description := "", ""
+	if body.Name != nil {
+		name = *body.Name
+	}
+	if body.Description != nil {
+		description = *body.Description
+	}
 	ctx, _ := g.callerContext(c)
 	res, err := g.knowledgeBases.CreateKnowledgeBase(ctx, &pb.CreateKnowledgeBaseRequest{
-		Name: body.Name, Description: body.Description, SourceKbId: body.SourceKBID,
+		Name: name, Description: description, SourceKbId: body.SourceKBID,
 	})
 	if err != nil {
 		writeIdentityError(c, err)
@@ -69,9 +79,29 @@ func (g *Gateway) updateKnowledgeBase(c *gin.Context) {
 		return
 	}
 	ctx, _ := g.callerContext(c)
-	res, err := g.knowledgeBases.UpdateKnowledgeBase(ctx, &pb.UpdateKnowledgeBaseRequest{
-		Id: c.Param("id"), Name: body.Name, Description: body.Description,
-	})
+	// PATCH without description keeps the existing value; sending a string
+	// (including "") explicitly updates it.
+	name, description := "", ""
+	if body.Name != nil {
+		name = *body.Name
+	}
+	if body.Description != nil {
+		description = *body.Description
+	} else if existing, err := g.knowledgeBases.GetKnowledgeBase(ctx, &pb.GetKnowledgeBaseRequest{Id: c.Param("id")}); err == nil {
+		description = existing.GetKnowledgeBase().GetDescription()
+	}
+	req := &pb.UpdateKnowledgeBaseRequest{
+		Id: c.Param("id"), Name: name, Description: description,
+	}
+	if body.DefaultIngestWorkflowID != nil {
+		req.SetDefaultIngestWorkflow = true
+		req.DefaultIngestWorkflowId = strings.TrimSpace(*body.DefaultIngestWorkflowID)
+	}
+	if body.DefaultChatWorkflowID != nil {
+		req.SetDefaultChatWorkflow = true
+		req.DefaultChatWorkflowId = strings.TrimSpace(*body.DefaultChatWorkflowID)
+	}
+	res, err := g.knowledgeBases.UpdateKnowledgeBase(ctx, req)
 	if err != nil {
 		writeIdentityError(c, err)
 		return

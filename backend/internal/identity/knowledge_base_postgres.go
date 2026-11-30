@@ -12,7 +12,8 @@ import (
 )
 
 const knowledgeBaseColumns = `id, tenant_id, name, description, embedding_model,
-	chunk_strategy, source_kb_id, status, created_by, created_at, updated_at`
+	chunk_strategy, source_kb_id, default_ingest_workflow_id, default_chat_workflow_id,
+	status, created_by, created_at, updated_at`
 
 const kbPermissionColumns = `id, tenant_id, kb_id, subject_type, subject_id, permission, created_at`
 
@@ -45,10 +46,13 @@ func (s *PostgresStore) CreateKnowledgeBase(ctx context.Context, kb KnowledgeBas
 	}
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO knowledge_bases
-		 (id, tenant_id, name, description, embedding_model, chunk_strategy, source_kb_id, status, created_by, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		 (id, tenant_id, name, description, embedding_model, chunk_strategy,
+		  source_kb_id, default_ingest_workflow_id, default_chat_workflow_id,
+		  status, created_by, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		kb.ID, kb.TenantID, kb.Name, kb.Description, kb.EmbeddingModel,
-		strategy, kb.SourceKBID, kb.Status, kb.CreatedBy, kb.CreatedAt, kb.UpdatedAt,
+		strategy, kb.SourceKBID, kb.DefaultIngestWorkflowID, kb.DefaultChatWorkflowID,
+		kb.Status, kb.CreatedBy, kb.CreatedAt, kb.UpdatedAt,
 	)
 	if isUniqueViolation(err) {
 		return KnowledgeBase{}, ErrKnowledgeBaseExists
@@ -105,12 +109,22 @@ func (s *PostgresStore) UpdateKnowledgeBase(ctx context.Context, patch Knowledge
 		existing.Name = name
 	}
 	existing.Description = patch.Description
+	if patch.SetDefaultIngestWorkflow {
+		existing.DefaultIngestWorkflowID = patch.DefaultIngestWorkflowID
+	}
+	if patch.SetDefaultChatWorkflow {
+		existing.DefaultChatWorkflowID = patch.DefaultChatWorkflowID
+	}
 	existing.UpdatedAt = time.Now()
 	_, err = s.db.ExecContext(ctx,
 		`UPDATE knowledge_bases
-		 SET name = $1, description = $2, updated_at = $3
-		 WHERE tenant_id = $4 AND id = $5`,
-		existing.Name, existing.Description, existing.UpdatedAt, tenantID, existing.ID,
+		 SET name = $1, description = $2,
+		     default_ingest_workflow_id = $3, default_chat_workflow_id = $4,
+		     updated_at = $5
+		 WHERE tenant_id = $6 AND id = $7`,
+		existing.Name, existing.Description,
+		existing.DefaultIngestWorkflowID, existing.DefaultChatWorkflowID,
+		existing.UpdatedAt, tenantID, existing.ID,
 	)
 	if isUniqueViolation(err) {
 		return KnowledgeBase{}, ErrKnowledgeBaseExists
@@ -197,7 +211,9 @@ func scanKnowledgeBase(scanner rowScanner) (KnowledgeBase, error) {
 	)
 	if err := scanner.Scan(
 		&kb.ID, &kb.TenantID, &kb.Name, &kb.Description, &kb.EmbeddingModel,
-		&strategy, &kb.SourceKBID, &kb.Status, &kb.CreatedBy, &kb.CreatedAt, &kb.UpdatedAt,
+		&strategy, &kb.SourceKBID,
+		&kb.DefaultIngestWorkflowID, &kb.DefaultChatWorkflowID,
+		&kb.Status, &kb.CreatedBy, &kb.CreatedAt, &kb.UpdatedAt,
 	); err != nil {
 		return KnowledgeBase{}, err
 	}

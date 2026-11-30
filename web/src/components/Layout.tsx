@@ -13,11 +13,17 @@ import {
   isAnonymous,
   listKnowledgeBasePermissions,
   listKnowledgeBases,
+  listWorkflowDefinitions,
   revokeKnowledgeBasePermission,
   setActiveKB,
   updateKnowledgeBase,
 } from "../api/client";
-import type { KnowledgeBase, KnowledgeBasePermission, MeInfo } from "../types";
+import type {
+  KnowledgeBase,
+  KnowledgeBasePermission,
+  MeInfo,
+  WorkflowDefinition,
+} from "../types";
 import { KB_ROLE_LABELS } from "../types";
 import { Button, Select, Spinner } from "./ui";
 
@@ -52,6 +58,9 @@ export default function Layout() {
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [perms, setPerms] = useState<KnowledgeBasePermission[]>([]);
+  const [editIngestWF, setEditIngestWF] = useState("");
+  const [editChatWF, setEditChatWF] = useState("");
+  const [workflowDefs, setWorkflowDefs] = useState<WorkflowDefinition[]>([]);
   const [permSubjectType, setPermSubjectType] = useState("user");
   const [permSubjectID, setPermSubjectID] = useState("");
   const [permRole, setPermRole] = useState("kb:viewer");
@@ -114,6 +123,21 @@ export default function Layout() {
     void loadKBs();
   }, [navigate, loadKBs]);
 
+  useEffect(() => {
+    if (!managing || !hasPermission("workflow:run")) return;
+    let alive = true;
+    listWorkflowDefinitions()
+      .then((res) => {
+        if (alive) setWorkflowDefs(res.definitions);
+      })
+      .catch(() => {
+        if (alive) setWorkflowDefs([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [managing]);
+
   if (!ready) return null;
 
   const nav = [
@@ -169,7 +193,12 @@ export default function Layout() {
     setBusy(true);
     setKbError(null);
     try {
-      await updateKnowledgeBase(id, { name: editName.trim(), description: editDesc.trim() });
+      await updateKnowledgeBase(id, {
+        name: editName.trim(),
+        description: editDesc.trim(),
+        default_ingest_workflow_id: editIngestWF,
+        default_chat_workflow_id: editChatWF,
+      });
       setEditID(null);
       await loadKBs();
     } catch (e) {
@@ -423,6 +452,40 @@ export default function Layout() {
                         placeholder="描述（可选）"
                         className="w-full rounded-lg border border-white/10 bg-ink-950 px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-accent/40"
                       />
+                      <label className="block text-[9px] text-slate-500">
+                        默认上传工作流
+                        <select
+                          value={editIngestWF}
+                          onChange={(e) => setEditIngestWF(e.target.value)}
+                          className="mt-0.5 w-full rounded-lg border border-white/10 bg-ink-950 px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-accent/40"
+                        >
+                          <option value="">无（使用系统默认流水线）</option>
+                          {workflowDefs
+                            .filter((def) => def.category === "ingest" && def.status === "published")
+                            .map((def) => (
+                              <option key={def.id} value={def.id}>
+                                {def.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label className="block text-[9px] text-slate-500">
+                        默认问答工作流
+                        <select
+                          value={editChatWF}
+                          onChange={(e) => setEditChatWF(e.target.value)}
+                          className="mt-0.5 w-full rounded-lg border border-white/10 bg-ink-950 px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-accent/40"
+                        >
+                          <option value="">无（每次对话自行选择）</option>
+                          {workflowDefs
+                            .filter((def) => def.category === "chat" && def.status === "published")
+                            .map((def) => (
+                              <option key={def.id} value={def.id}>
+                                {def.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
                       <div className="flex gap-2">
                         <Button disabled={busy || !editName.trim()} onClick={() => void handleUpdate(kb.id)}>
                           保存
@@ -469,6 +532,8 @@ export default function Layout() {
                                 setEditID(kb.id);
                                 setEditName(kb.name);
                                 setEditDesc(kb.description);
+                                setEditIngestWF(kb.default_ingest_workflow_id ?? "");
+                                setEditChatWF(kb.default_chat_workflow_id ?? "");
                               }}
                             >
                               重命名

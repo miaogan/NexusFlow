@@ -347,8 +347,24 @@ export interface KnowledgeBase {
   /** Non-empty for reference KBs: the source KB that owns files and vectors. */
   source_kb_id?: string;
   read_only?: boolean;
+  /** 未显式选择工作流时，上传自动继承的已发布 ingest 工作流。 */
+  default_ingest_workflow_id?: string;
+  /** 未显式选择工作流时，新会话自动绑定的已发布 chat 工作流。 */
+  default_chat_workflow_id?: string;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface CapabilityItem {
+  driver: string;
+  degraded: boolean;
+  detail?: string;
+  model?: string;
+}
+
+export interface SystemCapabilities {
+  mode: string;
+  components: Record<string, CapabilityItem>;
 }
 
 export interface KnowledgeBasePermission {

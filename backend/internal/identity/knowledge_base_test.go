@@ -11,6 +11,52 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestKnowledgeBaseWorkflowDefaults(t *testing.T) {
+	store := seededStore(t)
+	ctx := context.Background()
+	kb, err := store.CreateKnowledgeBase(ctx, KnowledgeBase{
+		TenantID: "default", Name: "默认工作流库",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	updated, err := store.UpdateKnowledgeBase(ctx, KnowledgeBase{
+		TenantID: "default", ID: kb.ID, Description: kb.Description,
+		DefaultIngestWorkflowID: "wf-ingest", SetDefaultIngestWorkflow: true,
+		DefaultChatWorkflowID: "wf-chat", SetDefaultChatWorkflow: true,
+	})
+	if err != nil {
+		t.Fatalf("update defaults: %v", err)
+	}
+	if updated.DefaultIngestWorkflowID != "wf-ingest" || updated.DefaultChatWorkflowID != "wf-chat" {
+		t.Fatalf("defaults = %+v", updated)
+	}
+
+	// Omitted fields keep the stored values.
+	kept, err := store.UpdateKnowledgeBase(ctx, KnowledgeBase{
+		TenantID: "default", ID: kb.ID, Description: kb.Description,
+	})
+	if err != nil {
+		t.Fatalf("update name only: %v", err)
+	}
+	if kept.DefaultIngestWorkflowID != "wf-ingest" || kept.DefaultChatWorkflowID != "wf-chat" {
+		t.Fatalf("defaults were cleared: %+v", kept)
+	}
+
+	// Explicit empty strings clear the defaults.
+	cleared, err := store.UpdateKnowledgeBase(ctx, KnowledgeBase{
+		TenantID: "default", ID: kb.ID, Description: kb.Description,
+		SetDefaultIngestWorkflow: true, SetDefaultChatWorkflow: true,
+	})
+	if err != nil {
+		t.Fatalf("clear defaults: %v", err)
+	}
+	if cleared.DefaultIngestWorkflowID != "" || cleared.DefaultChatWorkflowID != "" {
+		t.Fatalf("defaults not cleared: %+v", cleared)
+	}
+}
+
 func TestKnowledgeBaseMemoryStoreLifecycle(t *testing.T) {
 	store := seededStore(t)
 	ctx := context.Background()

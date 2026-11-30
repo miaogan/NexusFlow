@@ -73,6 +73,8 @@ var identitySchema = []string{
 		description TEXT DEFAULT '',
 		embedding_model VARCHAR(128) DEFAULT 'default',
 		chunk_strategy JSONB DEFAULT '{"type": "semantic", "chunk_size": 512, "overlap": 64}'::jsonb,
+		default_ingest_workflow_id VARCHAR(64) NOT NULL DEFAULT '',
+		default_chat_workflow_id VARCHAR(64) NOT NULL DEFAULT '',
 		status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
 		created_by VARCHAR(64) NOT NULL,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -83,6 +85,10 @@ var identitySchema = []string{
 		ON knowledge_bases (tenant_id, status)`,
 	`ALTER TABLE knowledge_bases
 		ADD COLUMN IF NOT EXISTS source_kb_id VARCHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE knowledge_bases
+		ADD COLUMN IF NOT EXISTS default_ingest_workflow_id VARCHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE knowledge_bases
+		ADD COLUMN IF NOT EXISTS default_chat_workflow_id VARCHAR(64) NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_kb_source
 		ON knowledge_bases (tenant_id, source_kb_id)`,
 	`CREATE TABLE IF NOT EXISTS kb_permissions (

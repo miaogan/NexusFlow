@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import {
+  getSystemCapabilities,
   getUsage,
   hasPermission,
   listApprovals,
@@ -9,7 +10,13 @@ import {
   listWorkflowRuns,
 } from "../api/client";
 import type { LayoutContext } from "../components/Layout";
-import type { KnowledgeBase, TaskSummary, UsageResponse, WorkflowRunState } from "../types";
+import type {
+  KnowledgeBase,
+  SystemCapabilities,
+  TaskSummary,
+  UsageResponse,
+  WorkflowRunState,
+} from "../types";
 import {
   Button,
   Card,
@@ -52,6 +59,15 @@ function QuotaCard({
   );
 }
 
+const CAPABILITY_LABELS: Record<string, string> = {
+  parser: "文档解析",
+  vector_index: "向量索引",
+  llm_chat: "对话模型",
+  state_store: "状态存储",
+  queue: "消息队列",
+  sandbox: "代码沙箱",
+};
+
 function quotaPercent(used: number, total: number): number {
   if (total <= 0) return 0; // unlimited: nothing to fill
   return Math.min(100, (used / total) * 100);
@@ -73,6 +89,7 @@ export default function Dashboard() {
   const [runs, setRuns] = useState<WorkflowRunState[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
 
   const refresh = useCallback(() => {
     setLoading(true);
@@ -121,11 +138,21 @@ export default function Dashboard() {
     refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    getSystemCapabilities()
+      .then(setCapabilities)
+      .catch(() => setCapabilities(null));
+  }, []);
+
   const kbNames = useMemo(
     () => new Map(kbs.map((kb) => [kb.id, kb.name])),
     [kbs],
   );
   const perKB = usage?.usage.knowledge_bases ?? [];
+  const degraded = Object.entries(capabilities?.components ?? {}).filter(
+    ([, item]) => item.degraded,
+  );
+  const allReal = capabilities !== null && degraded.length === 0;
 
   return (
     <div>
@@ -145,6 +172,69 @@ export default function Dashboard() {
           </>
         }
       />
+
+      {capabilities && (
+        <details
+          className="panel mt-4 p-3"
+          open={degraded.length > 0}
+        >
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-200">系统运行模式与健康自检</span>
+            <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-400">
+              {capabilities.mode}
+            </span>
+            {allReal ? (
+              <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                生产就绪 · 全链路真实驱动
+              </span>
+            ) : (
+              <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">
+                {degraded.length} 项降级
+              </span>
+            )}
+          </summary>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {Object.entries(capabilities.components).map(([name, item]) => (
+              <div
+                key={name}
+                className="rounded-lg border border-white/5 bg-ink-800/50 px-2.5 py-2"
+              >
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      item.degraded ? "bg-amber-400" : "bg-emerald-400"
+                    }`}
+                  />
+                  <span className="text-slate-300">{CAPABILITY_LABELS[name] ?? name}</span>
+                  <span
+                    className={`ml-auto text-[9px] ${
+                      item.degraded ? "text-amber-300" : "text-emerald-300"
+                    }`}
+                  >
+                    {item.degraded ? "降级" : "真实"}
+                  </span>
+                </div>
+                <p className="mt-1 truncate font-mono text-[9px] text-slate-500">
+                  {item.driver}
+                  {item.model ? ` · ${item.model}` : ""}
+                </p>
+                {item.detail && (
+                  <p className="truncate text-[9px] text-slate-600">{item.detail}</p>
+                )}
+              </div>
+            ))}
+          </div>
+          {degraded.length > 0 && (
+            <p className="mt-2 text-[10px] leading-relaxed text-amber-300/90">
+              当前
+              {degraded
+                .map(([name]) => CAPABILITY_LABELS[name] ?? name)
+                .join("、")}
+              处于演示降级模式；配置对应环境变量后可启用完整能力。
+            </p>
+          )}
+        </details>
+      )}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="任务总数" value={stats.total} accent="text-slate-100" />

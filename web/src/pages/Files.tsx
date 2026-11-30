@@ -4,6 +4,7 @@ import {
   deleteFile,
   hasPermission,
   listTasks,
+  listKnowledgeBases,
   listWorkflowDefinitions,
   reindexFile,
   uploadFile,
@@ -50,6 +51,8 @@ export default function Files() {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [workflowLabels, setWorkflowLabels] = useState<Record<string, string>>({});
   const [workflowID, setWorkflowID] = useState("");
+  const [defaultIngestWF, setDefaultIngestWF] = useState("");
+  const defaultAppliedFor = useRef("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   const canPickWorkflow = canWrite && hasPermission("workflow:run");
@@ -80,6 +83,29 @@ export default function Files() {
       alive = false;
     };
   }, [canPickWorkflow]);
+
+  useEffect(() => {
+    if (!canPickWorkflow) return;
+    let alive = true;
+    listKnowledgeBases()
+      .then((res) => {
+        if (!alive) return;
+        const kb = res.knowledge_bases.find((item) => item.id === kbID);
+        setDefaultIngestWF(kb?.default_ingest_workflow_id ?? "");
+      })
+      .catch(() => alive && setDefaultIngestWF(""));
+    return () => {
+      alive = false;
+    };
+  }, [kbID, canPickWorkflow]);
+
+  // 每个知识库只自动应用一次默认工作流，用户仍可手动改回系统默认。
+  useEffect(() => {
+    if (!defaultIngestWF || defaultAppliedFor.current === kbID) return;
+    if (!workflows.some((definition) => definition.id === defaultIngestWF)) return;
+    defaultAppliedFor.current = kbID;
+    setWorkflowID(defaultIngestWF);
+  }, [defaultIngestWF, workflows, kbID]);
 
   const refresh = useCallback(() => {
     setLoading(true);
@@ -204,7 +230,9 @@ export default function Files() {
                 { value: "", label: "默认流水线（队列解析 / 索引）" },
                 ...workflows.map((definition) => ({
                   value: definition.id,
-                  label: `${definition.name} v${definition.version}`,
+                  label: `${definition.name} v${definition.version}${
+                    definition.id === defaultIngestWF ? "（知识库默认）" : ""
+                  }`,
                 })),
               ]}
             />
@@ -253,7 +281,7 @@ export default function Files() {
           ) : (
             <>
               <p className="text-sm text-slate-200">点击或拖拽文件到此处</p>
-              <p className="mt-1 text-[10px] text-slate-500">支持 PDF / DOCX / TXT / MD / HTML，单文件最大 100MB</p>
+              <p className="mt-1 text-[10px] text-slate-500">支持 PDF / DOCX / TXT / MD / HTML / CSV / XLSX，单文件最大 100MB</p>
             </>
           )}
         </div>

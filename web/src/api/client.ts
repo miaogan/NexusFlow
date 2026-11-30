@@ -33,6 +33,7 @@ import type {
   SubAgentInput,
   SubAgentRecord,
   SubAgentRun,
+  SystemCapabilities,
   TaskDetail,
   TaskListResponse,
   ToolApproval,
@@ -734,6 +735,10 @@ export async function getUsage(): Promise<UsageResponse> {
   return request<UsageResponse>(`${GATEWAY_BASE}/v1/usage`);
 }
 
+export async function getSystemCapabilities(): Promise<SystemCapabilities> {
+  return request<SystemCapabilities>(`${GATEWAY_BASE}/v1/system/capabilities`);
+}
+
 // ---------- Feedback review ----------
 
 export interface FeedbackQuery {
@@ -822,7 +827,12 @@ export async function createKnowledgeBase(input: {
 
 export async function updateKnowledgeBase(
   id: string,
-  input: { name?: string; description?: string },
+  input: {
+    name?: string;
+    description?: string;
+    default_ingest_workflow_id?: string;
+    default_chat_workflow_id?: string;
+  },
 ): Promise<{ knowledge_base: KnowledgeBase }> {
   return request<{ knowledge_base: KnowledgeBase }>(
     `${GATEWAY_BASE}/v1/knowledge-bases/${encodeURIComponent(id)}`,

@@ -88,7 +88,7 @@ type uploadedEvent struct {
 
 func validFileType(t string) bool {
 	switch t {
-	case "pdf", "docx", "txt", "md", "html":
+	case "pdf", "docx", "txt", "md", "html", "csv", "xlsx":
 		return true
 	default:
 		return false
@@ -231,6 +231,7 @@ func (s *Service) RegisterContent(
 		"connector_id": connectorID,
 		"external_id":  externalID,
 		"source":       "connector",
+		"object_key":   objectKey,
 	}
 	task, created, err := s.machine.Create(ctx, state.Task{
 		ID:          taskID,
@@ -307,6 +308,10 @@ func contentTypeForFile(fileType string) string {
 		return "text/html; charset=utf-8"
 	case "md":
 		return "text/markdown; charset=utf-8"
+	case "csv":
+		return "text/csv; charset=utf-8"
+	case "xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	default:
 		return "text/plain; charset=utf-8"
 	}

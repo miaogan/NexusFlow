@@ -90,6 +90,8 @@ message KnowledgeBaseInfo {
   string embedding_model = 10;
   string source_kb_id = 11;    // 非空表示引用型：复用该源知识库的向量集合
   bool read_only = 12;         // 引用型知识库不可上传/删除/重建索引
+  string default_ingest_workflow_id = 13;  // 上传未指定工作流时自动应用
+  string default_chat_workflow_id = 14;    // 新会话未指定工作流时自动绑定
 }
 
 message KnowledgeBasePermissionInfo {
@@ -154,6 +156,11 @@ message UpdateKnowledgeBaseRequest {
   string id = 1;
   string name = 2;          // 空表示不改
   string description = 3;
+  // set_* 为 true 时写入 default_*（空字符串表示清空），否则保持原值。
+  string default_ingest_workflow_id = 4;
+  bool set_default_ingest_workflow = 5;
+  string default_chat_workflow_id = 6;
+  bool set_default_chat_workflow = 7;
 }
 
 message DeleteKnowledgeBaseRequest {
