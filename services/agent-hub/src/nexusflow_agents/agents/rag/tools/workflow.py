@@ -19,6 +19,8 @@ ALLOWED_TYPES = {
     "sandbox",
     "query",
     "nl2sql",
+    "http",
+    "llm",
     "agent",
     "human_approval",
 }

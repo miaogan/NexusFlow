@@ -179,6 +179,8 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 | `human_approval` | 挂起等待人工审批 | 需 `HITL_ENABLED=true` |
 | `agent` | 调用 Agent Hub 的能力或工具 | `agent` 或 `capability`、`input`；需 `WORKFLOW_AGENT_NODE=true` |
 | `nl2sql` | 只读结构化查询 | `sql` / `sql_from` 等 |
+| `http` | 通用 HTTP 请求节点 | `method`、`url`、`headers`、`body`；URL/请求头/请求体支持 `${node.field}` 变量 |
+| `llm` | Prompt 模板推理节点 | `prompt` / `prompt_from`、`system`、`model`、`max_tokens`；凭据取 `WORKFLOW_LLM_*` |
 
 画布节点库会按引擎实际注册的类型动态显示；选中节点后可在右侧「节点详情」中编辑配置，`condition` / `loop` / `human_approval` 还提供表单化字段（判断字段、运算符、then/else 目标、并发数、审批提示与角色），其余节点使用 JSON 编辑。条件节点的出边会按 `then` / `else` 自动显示绿色/红色标签。`query` 与 `sandbox` 会真实调用后端服务。右侧「运行历史」可点击任一次运行展开节点结果、耗时、错误与输出摘要。
 

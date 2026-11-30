@@ -41,6 +41,7 @@ type llamaIndexIndexResponse struct {
 	Success      bool   `json:"success"`
 	ChunkCount   int    `json:"chunk_count"`
 	IndexedCount int    `json:"indexed_count"`
+	SkippedCount int    `json:"skipped_count"`
 	Collection   string `json:"collection"`
 	ErrorMsg     string `json:"error_msg"`
 }
@@ -134,6 +135,11 @@ func (l *LlamaIndexIndexer) IndexMarkdown(ctx context.Context, docID, markdown s
 	}
 	if !out.Success || out.ErrorMsg != "" {
 		return 0, fmt.Errorf("llamaindex index: %s", out.ErrorMsg)
+	}
+	// Incremental reindexes may skip every unchanged chunk; report the
+	// document's chunk total so task events never say "0 chunks".
+	if out.ChunkCount > 0 {
+		return out.ChunkCount, nil
 	}
 	return out.IndexedCount, nil
 }

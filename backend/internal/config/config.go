@@ -171,6 +171,15 @@ type Config struct {
 	NL2SQLLLMAPIKey  string
 	NL2SQLModel      string
 
+	// Generic workflow nodes. HTTP requests use a bounded default timeout;
+	// LLM nodes reuse an OpenAI-compatible endpoint (empty -> node fails with
+	// a configuration error at run time).
+	WorkflowHTTPTimeout time.Duration
+	WorkflowLLMBaseURL  string
+	WorkflowLLMAPIKey   string
+	WorkflowLLMModel    string
+	WorkflowLLMTimeout  time.Duration
+
 	// Metering: tenant storage/query counters and their quotas.
 	MeteringDriver          string
 	QuotaMaxStorageBytes    int64
@@ -331,6 +340,12 @@ func Load() Config {
 		NL2SQLLLMBaseURL:  env("NL2SQL_LLM_BASE_URL", ""),
 		NL2SQLLLMAPIKey:   env("NL2SQL_LLM_API_KEY", ""),
 		NL2SQLModel:       env("NL2SQL_LLM_MODEL", "gpt-4o-mini"),
+
+		WorkflowHTTPTimeout: envDuration("WORKFLOW_HTTP_TIMEOUT", 20*time.Second),
+		WorkflowLLMBaseURL:  env("WORKFLOW_LLM_BASE_URL", ""),
+		WorkflowLLMAPIKey:   env("WORKFLOW_LLM_API_KEY", ""),
+		WorkflowLLMModel:    env("WORKFLOW_LLM_MODEL", "gpt-4o-mini"),
+		WorkflowLLMTimeout:  envDuration("WORKFLOW_LLM_TIMEOUT", 60*time.Second),
 
 		MeteringDriver:          env("METERING_DRIVER", "memory"),
 		QuotaMaxStorageBytes:    envInt64("QUOTA_MAX_STORAGE_BYTES", 10<<30),

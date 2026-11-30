@@ -55,6 +55,8 @@ const PALETTE: PaletteItem[] = [
   { stage: "human", type: "human_approval", label: "人工审批", caption: "挂起等待审批", description: "运行到该节点会挂起，可在审批中心批准后恢复。" },
   { stage: "agent", type: "agent", label: "SubAgent 调用", caption: "复用 SubAgent 数据", description: "选择已注册 SubAgent 与 capability，返回的 data 可供下游节点和问答使用。" },
   { stage: "data", type: "nl2sql", label: "结构化查询", caption: "只读 SQL", description: "config: sql 或 sql_from，仅允许 SELECT。" },
+  { stage: "data", type: "http", label: "HTTP 请求", caption: "通用 REST 调用", description: "config: method、url、headers、body；支持 ${node.field} 变量引用。" },
+  { stage: "data", type: "llm", label: "LLM 模板", caption: "Prompt 模板推理", description: "config: prompt、system、model；由 WORKFLOW_LLM_* 提供模型凭据。" },
   { stage: "data", type: "set", label: "变量赋值", caption: "写入执行上下文", description: "config: key、value，供下游节点引用。" },
   { stage: "data", type: "noop", label: "占位节点", caption: "noop 占位", description: "空操作，用于占位或分支汇合。" },
 ];
@@ -70,6 +72,8 @@ const NODE_META: Record<string, { label: string; caption: string; stage: Stage }
   human_approval: { label: "人工审批", caption: "挂起等待审批", stage: "human" },
   agent: { label: "SubAgent 调用", caption: "复用 SubAgent 数据", stage: "agent" },
   nl2sql: { label: "结构化查询", caption: "只读 SQL", stage: "data" },
+  http: { label: "HTTP 请求", caption: "通用 REST 调用", stage: "data" },
+  llm: { label: "LLM 模板", caption: "Prompt 模板推理", stage: "data" },
   set: { label: "变量赋值", caption: "写入执行上下文", stage: "data" },
   noop: { label: "占位节点", caption: "noop 占位", stage: "data" },
 };

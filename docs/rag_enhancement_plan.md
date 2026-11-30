@@ -108,6 +108,12 @@
 - [x] P1-8 工具并行调用
   - 同步路径 `ThreadPoolExecutor`，流式路径 `asyncio.gather`；结果按模型调用顺序回放，重复/超预算调用补发失败结果
   - 单测断言两个 0.3s 工具并发总耗时 < 0.5s
-- [ ] P2-9 HTTP / LLM 工作流节点
-- [ ] P2-10 增量索引
+- [x] P2-9 HTTP / LLM 工作流节点
+  - `workflow.NewHTTPNode`：`method`/`url`/`headers`/`body`，支持 `${node.field}` 插值，仅允许 http/https，响应含 `status`/`headers`/`text`/`json`
+  - `workflow.NewLLMNode`：`prompt`/`prompt_from`/`system`/`model`/`max_tokens`，复用 OpenAI 兼容接口
+  - 配置：`WORKFLOW_HTTP_TIMEOUT`、`WORKFLOW_LLM_BASE_URL`、`WORKFLOW_LLM_API_KEY`、`WORKFLOW_LLM_MODEL`、`WORKFLOW_LLM_TIMEOUT`
+- [x] P2-10 增量索引
+  - 稳定 chunk id（内容哈希）与新 chunk 集合取交集，未变化块跳过 embedding 与 Qdrant 写入；响应新增 `skipped_count`
+  - 开关：`LLAMAINDEX_INCREMENTAL_INDEX_ENABLED`；切换 embedding 模型需全量重建
 - [ ] P2-11 多模态
+  - 待视觉 embedding / VLM 选型与容量评估，按验收口径先出设计文档再实施

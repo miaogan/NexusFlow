@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 
 from app.services.chunking import stable_node_id
-from app.services.indexing import stale_ids
+from app.services.indexing import reusable_ids, stale_ids
 
 
 def test_stable_node_id_is_deterministic_uuid() -> None:
@@ -21,3 +21,56 @@ def test_stale_ids_returns_only_removed_points() -> None:
     assert stale_ids({"a", "b", "c"}, {"b", "c", "d"}) == ["a"]
     assert stale_ids(set(), {"a"}) == []
     assert stale_ids({"a"}, {"a"}) == []
+
+
+def test_reusable_ids_returns_unchanged_points() -> None:
+    assert reusable_ids({"a", "b", "c"}, {"b", "c", "d"}) == {"b", "c"}
+    assert reusable_ids(set(), {"a"}) == set()
+    assert reusable_ids({"a"}, {"b"}) == set()
+
+
+class _Node:
+    def __init__(self, node_id: str) -> None:
+        self.node_id = node_id
+        self.metadata: dict[str, str] = {}
+
+    def get_content(self) -> str:
+        return self.node_id
+
+
+def test_index_markdown_skips_unchanged_chunks(monkeypatch) -> None:
+    import sys
+    import types
+
+    from app.schemas import IndexRequest
+    from app.services import indexing
+
+    fake_qdrant = types.ModuleType("qdrant_client")
+    fake_qdrant.QdrantClient = lambda *args, **kwargs: object()
+    monkeypatch.setitem(sys.modules, "qdrant_client", fake_qdrant)
+    nodes = [_Node("a"), _Node("b")]
+    monkeypatch.setattr(indexing, "build_nodes", lambda *args, **kwargs: nodes)
+    monkeypatch.setattr(indexing, "_task_point_ids", lambda *args, **kwargs: {"a"})
+    monkeypatch.setattr(indexing, "clear_graph_cache", lambda collection: None)
+    monkeypatch.setattr(indexing.settings, "incremental_index_enabled", True)
+    monkeypatch.setattr(indexing.settings, "sparse_enabled", False)
+    monkeypatch.setattr(
+        "app.core.vectorstore.get_vector_store", lambda collection: object()
+    )
+
+    embedded: list[list[str]] = []
+
+    class FakeIndex:
+        def __init__(self, write_nodes, **kwargs) -> None:
+            embedded.append([node.node_id for node in write_nodes])
+
+    monkeypatch.setattr("llama_index.core.VectorStoreIndex", FakeIndex)
+
+    response = indexing.index_markdown(
+        IndexRequest(markdown="# x", task_id="task-1", metadata={"kb_id": "default"})
+    )
+
+    assert embedded == [["b"]]
+    assert response.indexed_count == 1
+    assert response.skipped_count == 1
+    assert response.chunk_count == 2

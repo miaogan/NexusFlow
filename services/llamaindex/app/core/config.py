@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Qdrant sparse recall. Disable to fall back to the legacy scroll + BM25
     # implementation (useful when the companion sparse collection is absent).
     sparse_enabled: bool = True
+    # Re-indexing reuses points whose stable chunk id (content hash) is
+    # unchanged, skipping their embedding call. Switch models -> full rebuild.
+    incremental_index_enabled: bool = True
 
     rerank_url: str = ""
     rerank_model: str = "bge-reranker-v2-m3"

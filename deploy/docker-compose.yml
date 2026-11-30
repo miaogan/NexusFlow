@@ -376,6 +376,13 @@ services:
       NL2SQL_LLM_BASE_URL: ${NL2SQL_LLM_BASE_URL:-}
       NL2SQL_LLM_API_KEY: ${NL2SQL_LLM_API_KEY:-}
       NL2SQL_LLM_MODEL: ${NL2SQL_LLM_MODEL:-gpt-4o-mini}
+      # http / llm workflow nodes. LLM creds empty -> llm node fails with a
+      # clear configuration error; http only needs the target URL in the DAG.
+      WORKFLOW_HTTP_TIMEOUT: ${WORKFLOW_HTTP_TIMEOUT:-20s}
+      WORKFLOW_LLM_BASE_URL: ${WORKFLOW_LLM_BASE_URL:-}
+      WORKFLOW_LLM_API_KEY: ${WORKFLOW_LLM_API_KEY:-}
+      WORKFLOW_LLM_MODEL: ${WORKFLOW_LLM_MODEL:-gpt-4o-mini}
+      WORKFLOW_LLM_TIMEOUT: ${WORKFLOW_LLM_TIMEOUT:-60s}
       # Publish workflow lifecycle events to the gateway webhook endpoint.
       GATEWAY_URL: "http://gateway:8080"
       WEBHOOK_EVENTS_TOKEN: ${WEBHOOK_EVENTS_TOKEN:-}
@@ -409,6 +416,9 @@ services:
       LLAMAINDEX_PARENT_EXPAND_WINDOW: ${LLAMAINDEX_PARENT_EXPAND_WINDOW:-1}
       LLAMAINDEX_PARENT_EXPAND_MAX_CHUNKS: ${LLAMAINDEX_PARENT_EXPAND_MAX_CHUNKS:-12}
       LLAMAINDEX_PARENT_EXPAND_MAX_CHARS: ${LLAMAINDEX_PARENT_EXPAND_MAX_CHARS:-4000}
+      # Re-index only changed chunks (stable content-hash ids); switch embedding
+      # models -> full rebuild.
+      LLAMAINDEX_INCREMENTAL_INDEX_ENABLED: ${LLAMAINDEX_INCREMENTAL_INDEX_ENABLED:-true}
       # Graph extraction LLM (empty -> co-occurrence word graph).
       LLAMAINDEX_LLM_BASE_URL: ${LLAMAINDEX_LLM_BASE_URL:-}
       LLAMAINDEX_LLM_API_KEY: ${LLAMAINDEX_LLM_API_KEY:-}

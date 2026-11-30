@@ -239,6 +239,11 @@ func main() {
 		}
 	}
 	wfRegistry.Register(workflow.NewNL2SQLNode(nl2sqlOpts...))
+	// Generic integration nodes: HTTP request and LLM prompt templates.
+	wfRegistry.Register(workflow.NewHTTPNode(cfg.WorkflowHTTPTimeout))
+	wfRegistry.Register(workflow.NewLLMNode(
+		cfg.WorkflowLLMBaseURL, cfg.WorkflowLLMAPIKey, cfg.WorkflowLLMModel, cfg.WorkflowLLMTimeout,
+	))
 	if cfg.WorkflowAgentNode {
 		wfRegistry.Register(workflow.NewAgentNode(cfg.AgentHubURL, cfg.AgentHubToken, cfg.AgentHubTimeout))
 	}

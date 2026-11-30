@@ -27,6 +27,13 @@ const CONFIG_SAMPLES: Record<string, Record<string, unknown>> = {
   human_approval: { prompt: "请确认发布" },
   agent: { agent: "intent.agent", capability: "intent.classify", input: { message: "${query}" } },
   nl2sql: { sql: "SELECT 1" },
+  http: {
+    method: "POST",
+    url: "https://api.example.com/hook",
+    headers: { "Content-Type": "application/json" },
+    body: { message: "${query.text}" },
+  },
+  llm: { prompt: "请总结：${query.text}", system: "你是知识库助手", max_tokens: 512 },
   noop: {},
 };
 
@@ -39,10 +46,12 @@ const CONFIG_HINTS: Record<string, string> = {
   human_approval: "prompt；需 HITL 开启",
   agent: "agent、capability、input；返回的 data 可被下游与问答使用",
   nl2sql: "sql 或 sql_from",
+  http: "method、url、headers、body；支持 ${node.field}",
+  llm: "prompt / prompt_from、system、model、max_tokens",
 };
 
 const DECLARATIVE_TYPES = new Set(["ingest", "parse", "index"]);
-const REAL_TYPES = new Set(["query", "sandbox", "agent", "nl2sql"]);
+const REAL_TYPES = new Set(["query", "sandbox", "agent", "nl2sql", "http", "llm"]);
 
 interface Props {
   selected: PipelineNode | null;

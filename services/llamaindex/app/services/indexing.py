@@ -34,6 +34,17 @@ def stale_ids(old_ids: set[str], new_ids: set[str]) -> list[str]:
     return sorted(old_ids - new_ids)
 
 
+def reusable_ids(old_ids: set[str], new_ids: set[str]) -> set[str]:
+    """Chunk ids whose content hash is unchanged since the previous index.
+
+    Stable ids are derived from ``(task_id, chunk_index, content)``, so an id
+    present in both sets means the chunk text is byte-identical and its stored
+    vector is still valid.
+    """
+    return old_ids & new_ids
+
+
+
 def _task_point_ids(client, collection: str, task_id: str) -> set[str]:
     from qdrant_client import models as qmodels
 
@@ -181,19 +192,31 @@ def index_markdown(request: IndexRequest) -> IndexResponse:
 
     vector_store = get_vector_store(collection)
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
-    VectorStoreIndex(
-        nodes,
-        storage_context=storage_context,
-        embed_model=build_embedding(request.embedding_model),
-    )
+    new_ids = {str(node.node_id) for node in nodes}
+    reusable = reusable_ids(old_ids, new_ids) if settings.incremental_index_enabled else set()
+    write_nodes = [
+        node for node in nodes if str(node.node_id) not in reusable
+    ]
+    if reusable:
+        logger.info(
+            "incremental index skipped %d unchanged chunks for %s",
+            len(reusable),
+            request.task_id,
+        )
+    if write_nodes:
+        VectorStoreIndex(
+            write_nodes,
+            storage_context=storage_context,
+            embed_model=build_embedding(request.embedding_model),
+        )
 
     sparse_written = False
-    if settings.sparse_enabled and qdrant is not None:
-        sparse_written = _write_sparse(qdrant, collection, request.task_id, nodes)
+    if settings.sparse_enabled and qdrant is not None and write_nodes:
+        sparse_written = _write_sparse(qdrant, collection, request.task_id, write_nodes)
 
     deleted = 0
     if qdrant is not None:
-        stale = stale_ids(old_ids, {str(node.node_id) for node in nodes})
+        stale = stale_ids(old_ids, new_ids)
         if stale:
             try:
                 from qdrant_client import models as qmodels
@@ -228,7 +251,8 @@ def index_markdown(request: IndexRequest) -> IndexResponse:
     return IndexResponse(
         success=True,
         chunk_count=len(nodes),
-        indexed_count=len(nodes),
+        indexed_count=len(write_nodes),
+        skipped_count=len(reusable),
         deleted_count=deleted,
         collection=collection,
     )
