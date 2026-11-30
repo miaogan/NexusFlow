@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -8,9 +9,20 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/nexusflow/nexusflow/backend/internal/guardrailstore"
 	"github.com/nexusflow/nexusflow/backend/internal/llmgateway"
 	"github.com/nexusflow/nexusflow/backend/internal/tenant"
 )
+
+// GuardrailAdminStore is the persistence surface used by the admin API. It is
+// an interface so handlers can be tested without a live PostgreSQL instance.
+type GuardrailAdminStore interface {
+	GetPolicy(ctx context.Context, tenant string) (guardrailstore.PolicyRecord, error)
+	UpsertPolicy(ctx context.Context, tenant, mode, version, updatedBy string, policy []byte) error
+	DeletePolicy(ctx context.Context, tenant string) error
+	ListEvents(ctx context.Context, tenant string, limit int, action string) ([]guardrailstore.EventRecord, error)
+	Stats(ctx context.Context, tenant string, window time.Duration) (guardrailstore.Stats, error)
+}
 
 func (g *Gateway) requireGuardrailStore(c *gin.Context) bool {
 	if g.guardrail == nil {

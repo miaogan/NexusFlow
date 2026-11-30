@@ -99,7 +99,7 @@ class FakeChatModel:
         self.definitions: list[dict[str, Any]] | None = None
         self.messages: list[list[Any]] = []
 
-    def bind_tools(self, definitions: list[dict[str, Any]]) -> "FakeChatModel":
+    def bind_tools(self, definitions: list[dict[str, Any]]) -> FakeChatModel:
         self.definitions = definitions
         return self
 

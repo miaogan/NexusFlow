@@ -191,7 +191,11 @@ func (s *Store) DeletePolicy(ctx context.Context, tenant string) error {
 
 // RecordGuardrailEvent implements llmgateway.GuardrailEventSink.
 func (s *Store) RecordGuardrailEvent(ctx context.Context, event llmgateway.GuardrailEvent) error {
-	categories, err := json.Marshal(event.Categories)
+	categories := event.Categories
+	if categories == nil {
+		categories = []string{}
+	}
+	encoded, err := json.Marshal(categories)
 	if err != nil {
 		return err
 	}
@@ -202,7 +206,7 @@ func (s *Store) RecordGuardrailEvent(ctx context.Context, event llmgateway.Guard
             truncated, degraded, policy_version
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 		event.TenantID, event.TraceID, event.Direction, event.Surface, event.Mode,
-		event.Action, categories, event.MaxScore, event.Detector, event.LatencyMs,
+		event.Action, encoded, event.MaxScore, event.Detector, event.LatencyMs,
 		event.TextHash, event.TextChars, event.Truncated, event.Degraded, event.PolicyVersion)
 	return err
 }
@@ -284,7 +288,9 @@ func (s *Store) Stats(ctx context.Context, tenant string, window time.Duration) 
 
 	categoryRows, err := s.db.QueryContext(ctx, `
         SELECT category, count(*) FROM guardrail_events,
-             jsonb_array_elements_text(categories) AS category
+             jsonb_array_elements_text(
+                 CASE WHEN jsonb_typeof(categories) = 'array' THEN categories ELSE '[]'::jsonb END
+             ) AS category
         WHERE tenant_id = $1 AND ts >= $2 GROUP BY category`, tenant, since)
 	if err != nil {
 		return stats, err

@@ -733,7 +733,8 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 ```bash
 make proto         # 重新生成 Go protobuf / gRPC 代码
 make build         # 编译全部 Go 包
-make test          # Go + Python + Agent Hub + 离线评测脚本测试
+make test          # Go + Python + Agent Hub + Web + 离线评测脚本测试
+make test-web      # 控制台 Vitest 组件测试
 make vet           # go vet
 make web-dev       # 控制台开发模式（Vite，:5173）
 make web-build     # 前端类型检查与生产构建
@@ -742,17 +743,19 @@ make seed-demo     # 导入示例知识库、账号、API Key 与 demo.chart Sub
 make e2e-demo      # 全流程验证并刷新 docs/e2e-evidence.md
 ```
 
+> 门禁存储集成测试需要 PostgreSQL：`GUARDRAIL_TEST_DATABASE_URL=postgresql://... go test ./backend/internal/guardrailstore/...`；未设置该变量时自动跳过。
+
 ## 持续集成（GitHub Actions）
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `main` / `master` 的 push 与所有 PR 上运行，并按模块拆分为并行 Job：
 
 | Job | 内容 |
 | --- | --- |
-| Backend | `go vet ./...` + `go test ./...`（Go 版本取自 `backend/go.mod`） |
+| Backend | `go vet ./...` + `go test ./...`；带 PostgreSQL service，并注入 `GUARDRAIL_TEST_DATABASE_URL` 运行门禁存储集成测试 |
 | Agent hub / LlamaIndex | 各自安装依赖后执行 `pytest`；agent-hub 额外构建镜像 |
 | Offline eval scripts | `python -m unittest discover -s eval`（离线评测脚本单测，纯标准库） |
 | Offline RAG gate | 编译并启动 `dev-all`，等待 `:8080/healthz` 后执行 `eval/rag_eval.py`；任一指标低于 `eval/thresholds.json` 即失败（日志作为 artifact 上传） |
-| Web | `npm ci && npm run build`（tsc 类型检查 + Vite 产物） |
+| Web | `npm ci && npm test && npm run build`（Vitest 组件测试 + tsc 类型检查 + Vite 产物） |
 
 ## 当前实现边界
 

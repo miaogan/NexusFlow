@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nexusflow/nexusflow/backend/internal/apikey"
 	"github.com/nexusflow/nexusflow/backend/internal/feedback"
-	"github.com/nexusflow/nexusflow/backend/internal/guardrailstore"
 	"github.com/nexusflow/nexusflow/backend/internal/identity"
 	"github.com/nexusflow/nexusflow/backend/internal/metering"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/metrics"
@@ -73,7 +72,7 @@ type Gateway struct {
 	webhooks     *webhook.Dispatcher
 	webhookToken string
 	// guardrail exposes tenant policies and audit events when a database is set.
-	guardrail *guardrailstore.Store
+	guardrail GuardrailAdminStore
 }
 
 // Option configures a Gateway at construction time.
@@ -163,7 +162,7 @@ func WithAPIKeys(store apikey.Store) Option {
 }
 
 // WithGuardrail enables tenant policy and event management endpoints.
-func WithGuardrail(store *guardrailstore.Store) Option {
+func WithGuardrail(store GuardrailAdminStore) Option {
 	return func(g *Gateway) {
 		if store != nil {
 			g.guardrail = store

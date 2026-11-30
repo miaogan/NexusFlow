@@ -284,3 +284,162 @@ func TestValidatePolicyJSONRejectsInvalidThreshold(t *testing.T) {
 		t.Fatalf("default policy should validate: %v", err)
 	}
 }
+
+func TestGatewayStreamFiltersEachChoiceIndependently(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		write := func(payload map[string]any) {
+			encoded, _ := json.Marshal(payload)
+			_, _ = io.WriteString(w, "data: "+string(encoded)+"\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		write(map[string]any{
+			"id": "x", "object": "chat.completion.chunk", "model": "m", "created": 1,
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil}},
+		})
+		write(map[string]any{
+			"id": "x", "object": "chat.completion.chunk", "model": "m", "created": 1,
+			"choices": []any{
+				map[string]any{"index": 0, "delta": map[string]any{"content": "正常"}, "finish_reason": nil},
+				map[string]any{"index": 1, "delta": map[string]any{"content": "色情"}, "finish_reason": nil},
+			},
+		})
+		write(map[string]any{
+			"id": "x", "object": "chat.completion.chunk", "model": "m", "created": 1,
+			"choices": []any{
+				map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"},
+				map[string]any{"index": 1, "delta": map[string]any{}, "finish_reason": "stop"},
+			},
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	g := New(Options{
+		Routes: []Route{{Name: "primary", BaseURL: upstream.URL}},
+		Logger: testLogger(),
+		Guard:  newTestGuard(t, "enforce"),
+	})
+	rec := postChat(t, NewHandler(g), map[string]any{
+		"model": "m", "stream": true, "n": 2,
+		"messages": []any{map[string]any{"role": "user", "content": "你好"}},
+	})
+	body := rec.Body.String()
+	if !strings.Contains(body, `"role":"assistant"`) {
+		t.Fatalf("role delta missing: %s", body)
+	}
+	if !strings.Contains(body, "正常") {
+		t.Fatalf("safe choice was dropped: %s", body)
+	}
+	if strings.Contains(body, "色情") || !strings.Contains(body, "content_filter") {
+		t.Fatalf("blocked choice was not filtered: %s", body)
+	}
+}
+
+func TestGatewayStreamFiltersContentWhilePreservingToolCalls(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		write := func(payload map[string]any) {
+			encoded, _ := json.Marshal(payload)
+			_, _ = io.WriteString(w, "data: "+string(encoded)+"\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		write(map[string]any{
+			"id": "x", "object": "chat.completion.chunk", "model": "m", "created": 1,
+			"choices": []any{map[string]any{
+				"index": 0,
+				"delta": map[string]any{
+					"content":    "色情",
+					"tool_calls": []any{map[string]any{"id": "call_1", "type": "function"}},
+				},
+				"finish_reason": nil,
+			}},
+		})
+		write(map[string]any{
+			"id": "x", "object": "chat.completion.chunk", "model": "m", "created": 1,
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}},
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	g := New(Options{
+		Routes: []Route{{Name: "primary", BaseURL: upstream.URL}},
+		Logger: testLogger(),
+		Guard:  newTestGuard(t, "enforce"),
+	})
+	rec := postChat(t, NewHandler(g), map[string]any{
+		"model": "m", "stream": true,
+		"messages": []any{map[string]any{"role": "user", "content": "你好"}},
+	})
+	body := rec.Body.String()
+	if !strings.Contains(body, "call_1") {
+		t.Fatalf("tool call was dropped: %s", body)
+	}
+	if strings.Contains(body, "色情") || !strings.Contains(body, "content_filter") {
+		t.Fatalf("blocked content was not filtered: %s", body)
+	}
+}
+
+func TestGatewayBlocksNonStreamOutput(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"x","choices":[{"message":{"role":"assistant","content":"色情内容"}}],"usage":{"total_tokens":5}}`))
+	}))
+	defer upstream.Close()
+
+	guard, err := NewGuardFromPolicyJSON([]byte(`{
+        "version": "block-1",
+        "mode": "enforce",
+        "categories": {"porn": {"enabled": true, "action": "block", "threshold": 0.8}},
+        "lexicon": {"porn": ["色情"]},
+        "output": {"mask_categories": [], "refusal": "no"}
+    }`), GuardOptions{Mode: "enforce", Logger: testLogger()})
+	if err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	g := New(Options{
+		Routes: []Route{{Name: "primary", BaseURL: upstream.URL}},
+		Logger: testLogger(),
+		Guard:  guard,
+	})
+	rec := postChat(t, NewHandler(g), map[string]any{
+		"model": "m", "messages": []any{map[string]any{"role": "user", "content": "你好"}},
+	})
+	body := rec.Body.String()
+	if strings.Contains(body, "色情") || !strings.Contains(body, `"finish_reason":"content_filter"`) {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestGuardrailCheckEndpointRequiresTokenAndScans(t *testing.T) {
+	g := New(Options{
+		Routes:     []Route{{Name: "primary", BaseURL: "http://127.0.0.1:1"}},
+		Logger:     testLogger(),
+		Guard:      newTestGuard(t, "enforce"),
+		GuardToken: "svc",
+	})
+	handler := NewHandler(g)
+
+	request := httptest.NewRequest(http.MethodPost, "/internal/guardrail/check", strings.NewReader(`{"text":"色情","direction":"input"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("x-service-token", "svc")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"action":"block"`) {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+
+	unauthorized := httptest.NewRequest(http.MethodPost, "/internal/guardrail/check", strings.NewReader(`{"text":"色情"}`))
+	unauthorized.Header.Set("Content-Type", "application/json")
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, unauthorized)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d, want 401", recorder.Code)
+	}
+}

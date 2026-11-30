@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+
+import pytest
 
 from nexusflow_agents.agents.rag.services.llm import AnswerGenerator
+from nexusflow_agents.core.guardrail import DEFAULT_REFUSAL, ContentPolicyViolation
 
 
 def test_extractive_fallback_uses_numbered_chunks() -> None:
@@ -85,6 +89,51 @@ def test_corrected_answers_are_injected_into_prompt_and_fallback() -> None:
     only_corrected = gen.generate("怎么部署？", [], [], corrected=corrected)
     assert "未在知识库中检索到" not in only_corrected
     assert "使用 make up 启动。" in only_corrected
+
+
+class _PolicyErrorLLM:
+    def invoke(self, messages, **kwargs):
+        raise RuntimeError("400 content_policy_violation")
+
+
+class _FilteredLLM:
+    def invoke(self, messages, **kwargs):
+        return SimpleNamespace(
+            content="partial",
+            response_metadata={"finish_reason": "content_filter"},
+        )
+
+
+class _FilteredStreamLLM:
+    async def astream(self, messages, **kwargs):
+        yield SimpleNamespace(content="safe", response_metadata={})
+        yield SimpleNamespace(content="", response_metadata={"finish_reason": "content_filter"})
+
+
+def test_generate_maps_provider_policy_error_to_refusal() -> None:
+    gen = AnswerGenerator(base_url="http://llm", api_key="key")
+    gen._llm = _PolicyErrorLLM()
+
+    answer = gen.generate("q", [], [{"content": "ctx"}])
+
+    assert answer == DEFAULT_REFUSAL
+
+
+def test_generate_maps_content_filter_finish_reason_to_refusal() -> None:
+    gen = AnswerGenerator(base_url="http://llm", api_key="key")
+    gen._llm = _FilteredLLM()
+
+    answer = gen.generate("q", [], [{"content": "ctx"}])
+
+    assert answer == DEFAULT_REFUSAL
+
+
+def test_astream_raises_on_content_filter_finish_reason() -> None:
+    gen = AnswerGenerator(base_url="http://llm", api_key="key")
+    gen._llm = _FilteredStreamLLM()
+
+    with pytest.raises(ContentPolicyViolation):
+        _collect(gen.astream("q", [], [{"content": "ctx"}]))
 
 
 def test_no_corrections_keeps_original_prompt_shape() -> None:

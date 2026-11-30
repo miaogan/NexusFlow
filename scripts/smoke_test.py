@@ -432,6 +432,59 @@ def agent_hub_checks() -> None:
     )
 
 
+def guardrail_checks() -> None:
+    """Validates the guardrail endpoints without mutating tenant policy."""
+    token, status, _ = login()
+    check("Login for guardrail smoke", status == 200 and bool(token), f"status={status}")
+    if not token:
+        return
+
+    status, body = request("GET", GATEWAY + "/v1/system/capabilities", token=token)
+    components = body.get("components") if isinstance(body, dict) else None
+    check(
+        "Capabilities exposes guardrail",
+        status == 200 and isinstance(components, dict) and "guardrail" in components,
+        f"status={status}",
+    )
+
+    status, body = request(
+        "POST",
+        GATEWAY + "/v1/guardrail/scan",
+        token=token,
+        payload={"text": "这是一个正常的问题", "direction": "input"},
+    )
+    action = body.get("action") if isinstance(body, dict) else None
+    check(
+        "Guardrail dry-run allows benign text",
+        status == 200 and action == "allow",
+        f"status={status} action={action}",
+    )
+
+    status, body = request(
+        "POST",
+        GATEWAY + "/v1/guardrail/scan",
+        token=token,
+        payload={"text": "这是色情内容", "direction": "input"},
+    )
+    action = body.get("action") if isinstance(body, dict) else None
+    check(
+        "Guardrail dry-run flags policy term",
+        status == 200 and action in {"block", "review", "mask"},
+        f"status={status} action={action}",
+    )
+
+    status, body = request("GET", GATEWAY + "/v1/guardrail/events?limit=5", token=token)
+    if status == 503:
+        skip("Guardrail event store", "GUARDRAIL_DATABASE_URL is not configured")
+        return
+    events = body.get("events") if isinstance(body, dict) else None
+    check(
+        "Guardrail events endpoint",
+        status == 200 and isinstance(events, list),
+        f"status={status}",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-mineru", action="store_true", help="fail instead of skipping when MINERU_TARGET is empty")
@@ -441,6 +494,7 @@ def main() -> int:
         ("Compose health", health_checks),
         ("Agent hub registry", agent_hub_checks),
         ("Postgres identity", postgres_checks),
+        ("Guardrail", guardrail_checks),
         ("Redis revocation", redis_checks),
         ("Parsing and Qdrant", lambda: qdrant_checks(args.require_mineru)),
     )

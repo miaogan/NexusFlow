@@ -14,6 +14,7 @@ from nexusflow_agents.agents.rag.services.store import (
     ConversationNotFound,
     InMemoryConversationStore,
 )
+from nexusflow_agents.core.guardrail import GuardrailVerdict
 
 
 class FakeGraph:
@@ -156,6 +157,55 @@ def _service() -> tuple[ChatService, InMemoryConversationStore, FakeGraph]:
     graph = FakeGraph()
     settings = Settings(_env_file=None)
     return ChatService(store, graph, settings), store, graph
+
+
+class BlockingGuardrail:
+    def __init__(self, refusal: str = "blocked by policy") -> None:
+        self.refusal = refusal
+        self.calls: list[dict[str, str]] = []
+
+    def check(
+        self,
+        text: str,
+        direction: str = "input",
+        tenant_id: str = "",
+        trace_id: str = "",
+    ) -> GuardrailVerdict:
+        self.calls.append(
+            {"text": text, "direction": direction, "tenant": tenant_id}
+        )
+        return GuardrailVerdict(
+            action="block",
+            categories=["porn"],
+            refusal=self.refusal,
+        )
+
+
+def test_chat_blocks_input_before_retrieval() -> None:
+    service, store, graph = _service()
+    guardrail = BlockingGuardrail()
+    service._guardrail = guardrail
+
+    resp = service.chat(ChatRequest(message="bad input"), "t1", "u1", None)
+
+    assert resp.blocked is True
+    assert resp.answer == "blocked by policy"
+    assert graph.calls == []
+    assert guardrail.calls[0]["direction"] == "input"
+    detail = store.get("t1", "u1", resp.conversation_id)
+    assert detail is not None
+    assert detail["messages"][-1]["content"] == "blocked by policy"
+
+
+def test_chat_stream_blocks_input_before_retrieval() -> None:
+    service, _store, graph = _service()
+    service._guardrail = BlockingGuardrail()
+
+    events = _collect_stream(service, ChatRequest(message="bad input"), "t1", "u1")
+
+    assert events[-1]["blocked"] is True
+    assert events[-1]["answer"] == "blocked by policy"
+    assert graph.calls == []
 
 
 def test_chat_creates_conversation_and_persists_turns() -> None:

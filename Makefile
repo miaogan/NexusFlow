@@ -16,7 +16,7 @@ proto:
 build:
 	cd backend && go build ./...
 
-test: test-go test-py test-agents test-eval
+test: test-go test-py test-agents test-web test-eval
 
 test-go:
 	cd backend && go test ./...
@@ -26,6 +26,9 @@ test-py:
 
 test-agents:
 	cd services/agent-hub && python3 -m pytest -q
+
+test-web:
+	cd web && npm install && npm test
 
 # Backwards-compatible alias for the old RAG-only test target.
 test-rag: test-agents

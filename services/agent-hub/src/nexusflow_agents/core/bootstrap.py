@@ -15,7 +15,6 @@ from nexusflow_agents.core.executor import (
 from nexusflow_agents.core.hub import Hub
 from nexusflow_agents.core.lifecycle import AgentLifecycle, BackgroundPool
 from nexusflow_agents.core.local_agents import LOCAL_HANDLERS
-from nexusflow_agents.core.subagent_tools import register_subagent_tools
 from nexusflow_agents.core.registry import (
     CAPABILITY_INTENT,
     CAPABILITY_MEMORY_EXTRACT,
@@ -24,6 +23,7 @@ from nexusflow_agents.core.registry import (
     AgentRegistry,
     AgentSpec,
 )
+from nexusflow_agents.core.subagent_tools import register_subagent_tools
 from nexusflow_agents.core.tooling import ToolRegistry, ToolService
 
 logger = logging.getLogger(__name__)
