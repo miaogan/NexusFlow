@@ -154,9 +154,12 @@ Agent Hub 是 intent / summary / memory 的中心节点，Hub 与 Agent 构成�
 - **自定义 SubAgent**：`AgentSpec.tenant_id` 为空表示全局内置 Agent，自定义 Agent 以 `(tenant_id, name)` 注册且仅所属租户可解析；`/v1/agents` 提供租户内 CRUD，`AGENT_HUB_REGISTRY_DRIVER=postgres` 时启动幂等建表并从 `custom_agents` 加载。
 - **Sandbox SubAgent**：`kind=sandbox` 的 Agent 将 `{code, runtime, timeout_seconds, packages}` 存于 `custom_agents.sandbox`，由 `SandboxAgentExecutor` 通过 Gateway `/v1/sandbox/execute` 执行；运行请求透传用户 Bearer，仍受 `sandbox:execute` 约束，代码/入参有大小上限，列表仅返回脱敏元数据。
 - **动态技能路由**：自定义 Agent 通过 `skills` 声明可处理技能；`AgentRegistry.available_skills(tenant)` 汇总租户可见技能，Intent 节点输出 `intent=skill + skill`，`SkillRouter` 经 `Hub.call_skill` 选择该租户优先级最高的 Agent，失败回退 RAG。技能名与 Agent 名均受格式校验，避免注入与越权路由。
-- **子 Agent 运行溯源**：每次技能调用写入 `rag_subagents`（skill / agent / 状态 / 耗时 / token / 错误）；响应中的内部步骤（`steps` 每项可带 `round`，或 `rounds` / `tool_calls`）归一化后存入 `steps` JSONB，控制台调试器据此还原多轮内部循环与工具调用。沙箱型 Agent 未上报时以「沙箱执行」元数据补一条，保证至少可见一次内部执行。
-- **会话回退与分支**：`DELETE /v1/conversations/{id}/messages/{messageId}` 删除该消息及其后的消息与子 Agent 记录（摘要覆盖被删内容时丢弃摘要）；`POST /v1/conversations/{id}/fork` 把该消息之前的消息（含子 Agent 记录）复制到新会话，原会话保持不变，用于「新建对话重问」。
-- **控制台**：`/subagents` 页面经 Gateway 的 `/v1/agents` 与 `/v1/skills` 管理租户 Agent、声明技能并在线调用；读需 `user:read`，写需 `user:write`，写操作还受 Hub 的 `AGENT_HUB_DYNAMIC_REGISTRATION` 控制。
+- **子 Agent 运行溯源**：每次技能调用写入 `rag_subagents`（skill / agent / 状态 / 耗时 / token / 错误）；响应中的内部步骤（`steps` 每项可带 `round`，或 `rounds` / `tool_calls`）归一化后存入 `steps` JSONB，控制台调试器据此还原多轮内部循环与工具调用。沙箱型 Agent 的 `stdout` / `stderr` 按行转为步骤，未上报且无日志时以「沙箱执行」元数据补一条，保证至少可见一次内部执行。
+- **SubAgent 形态**：除 `http` 外部服务与 `sandbox` 用户代码外，新增 `kind=llm` 零代码领域专家：注册专属 `prompt`、`kb_ids` 知识库隔离与 `tools` 白名单，由 `LLMAgentExecutor` 调模型执行；只检索授权知识库，白名单外的工具不会进入 `bind_tools`。
+- **Supervisor 协同**：推理开启时，租户自定义 SubAgent 动态桥接为 `subagent.<name>` 工具（按租户过滤，不跨租户可见）；工具结果中的 `steps` 合并回该子 Agent 的运行记录。
+- **反问粘性**：子 Agent 返回 `need_clarification=true` 与 `question` 时，`rag_conversations.active_subagent` 锁定技能；后续追问优先回到该 SubAgent，完成或失败时释放。
+- **会话回退与分支**：`DELETE /v1/conversations/{id}/messages/{messageId}` 删除该消息及其后的消息与子 Agent 记录（摘要覆盖被删内容时丢弃摘要，并清理 `active_subagent`）；`POST /v1/conversations/{id}/fork` 把该消息之前的消息（含子 Agent 记录）复制到新会话，原会话保持不变，用于「新建对话重问」。
+- **控制台**：`/subagents` 页面经 Gateway 的 `/v1/agents` 与 `/v1/skills` 管理租户 Agent，三形态向导（领域专家 / 代码沙箱 / 远程服务）与右侧 Playground 复用同一调用链；读需 `user:read`，写需 `user:write`，写操作还受 Hub 的 `AGENT_HUB_DYNAMIC_REGISTRATION` 控制。
 - **部署形态**：默认 `ROLE=all`、`MODE=local` 单容器；`ROLE=intent|summary|memory` + `MODE=remote|hybrid` 支持拆分与回滚。
 
 ### 3.2 工具、推理、双向联动与人机协同
@@ -183,6 +186,7 @@ Agent Hub 是 intent / summary / memory 的中心节点，Hub 与 Agent 构成�
 - **MCP**：Hub 作为 MCP Server 暴露 `initialize` / `tools/*` / `resources/*` / `prompts/*`，支持 Streamable HTTP（`POST /mcp` 返回 JSON 或 SSE、`GET /mcp` 通知流、`DELETE /mcp` 关闭会话，`Mcp-Session-Id` 标识会话）、旧版 HTTP+SSE（`GET /mcp/sse` + `POST /mcp/messages`）与 stdio（`python -m nexusflow_agents.mcp.stdio`）。资源为只读视图：`nexusflow://agents` / `nexusflow://skills` / `nexusflow://tools` 及 `.../{name}` 模板；`resources/subscribe` 后由 `GET /mcp` 推送 `notifications/resources/updated`。提示词内置 `rag_answer` / `summarize` / `intent_classify`。工具来源为 `ToolRegistry`。作为 Client 通过 `AGENT_HUB_MCP_SERVERS=name=url` 注册外部工具为 `mcp.<server>.<tool>`，外部工具默认 `risk=external` 且需审批，sandbox 默认不暴露。
 - **人机协同**：高风险工具返回 202 + `approval_id`，`ApprovalService` 保存一次性决策（TTL、租户隔离、重复决策 409）；DAG 的 `human_approval` 节点将运行挂起为 `WAITING_APPROVAL`，检查点写入 `RunStore`，批准后从已完成节点继续，拒绝则终止为 `REJECTED`。`WORKFLOW_RUN_STORE_DRIVER=postgres` 时运行快照与审批单写入 `workflow_executions` / `workflow_approvals`，审批以行锁 + 状态 CAS 保证跨副本只生效一次。
 - **安全与审计**：风险分级、JSON Schema 入参校验、输出大小截断、预算超限 429、工具结果包裹为不可信数据；`AuditLog` 记录工具调用与审批决策，可通过 `GET /v1/audit` 按租户/动作查询；`AGENT_HUB_AUDIT_DRIVER=postgres` 时写入 `audit_logs`。
+- **沙箱作用域令牌**：执行沙箱前先按调用者身份校验 `scope_kb_ids` 的可读权限，再签发 `token_type=sandbox` 的短时效 JWT（只含解析后的索引 ID 与工具白名单）；令牌仅被 `/v1/sandbox/callback/*` 接受，普通 API 会因 token type 不符拒绝。网关把令牌、回调地址与 `nexusflow_sdk.py` 注入沙箱，脚本通过 `nexusflow_sdk.search` / `call_tool` 回调，不接触用户 token。
 - **PII 脱敏**（`RAG_PII_ENABLED`）：模型调用边界统一脱敏提示词、历史、检索片段、摘要、记忆与纠正答案，使用稳定占位符（`{{EMAIL_1}}` / `{{PHONE_1}}` 等）；检索仍用原始 query，回复默认保持脱敏或按配置还原。命中数量写入 `pii.mask` 审计事件，`GET /v1/audit` 支持 `since` / `until` 时间范围检索。
 
 **实现边界（2026-11-27）**

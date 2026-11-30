@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -75,10 +76,13 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) ExecuteRespon
 		ttl = s.defaultTTL
 	}
 
+	// The SDK source travels in an env var because the gRPC contract has no
+	// file channel; it is written into the sandbox before user code runs.
+	env, sdkSource := splitSandboxEnv(req.Env)
 	inst, err := s.backend.Create(ctx, Spec{
 		Runtime:  req.Runtime,
 		Packages: req.Packages,
-		Env:      req.Env,
+		Env:      env,
 		TTL:      ttl,
 	})
 	if err != nil {
@@ -94,6 +98,13 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) ExecuteRespon
 	}()
 
 	resp := ExecuteResponse{SandboxID: inst.ID()}
+
+	if sdkSource != "" && pythonRuntime(req.Runtime) {
+		if err := inst.WriteFile(ctx, "/tmp/nexusflow_sdk.py", []byte(sdkSource)); err != nil {
+			resp.ErrorMsg = "write nexusflow_sdk: " + err.Error()
+			return resp
+		}
+	}
 
 	if req.InputJSON != "" {
 		if err := inst.WriteFile(ctx, "/tmp/input.json", []byte(req.InputJSON)); err != nil {
@@ -121,4 +132,27 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) ExecuteRespon
 	}
 	resp.Success = true
 	return resp
+}
+
+// splitSandboxEnv extracts the embedded SDK source so it is not leaked into
+// the process environment (which may be listed by user code).
+func splitSandboxEnv(env map[string]string) (map[string]string, string) {
+	if len(env) == 0 {
+		return nil, ""
+	}
+	out := make(map[string]string, len(env))
+	sdk := ""
+	for key, value := range env {
+		if key == "NEXUSFLOW_SDK_PY" {
+			sdk = value
+			continue
+		}
+		out[key] = value
+	}
+	return out, sdk
+}
+
+func pythonRuntime(runtime string) bool {
+	rt := strings.ToLower(strings.TrimSpace(runtime))
+	return rt == "" || strings.HasPrefix(rt, "python")
 }

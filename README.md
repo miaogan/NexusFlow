@@ -219,7 +219,7 @@ make web-dev        # http://localhost:5173
 | 任务中心 | `/tasks` | 任务列表、状态过滤、自动轮询、详情 |
 | 检索测试 | `/search` | 向量 / BM25 / 图谱多路召回、topK / 最终 TopN / 重排参数、赞/踩反馈与链路分解 |
 | 智能问答 | `/chat` | 多轮 RAG 问答、每会话选择工作流、引用跳转、历史会话分页；运行轨迹坞（轨迹 / 调试）、步骤回放、子 Agent 内部循环、上下文统计、重新问答与回退 |
-| SubAgent 管理 | `/subagents` | 自定义 HTTP / Sandbox Agent 的注册、技能声明、在线调试（需 `user:read`，写操作需 `user:write`） |
+| SubAgent 管理 | `/subagents` | 领域专家（零代码 LLM）/ 代码沙箱 / 远程服务三形态向导、技能声明、在线 Playground（需 `user:read`，写操作需 `user:write`） |
 | 用户管理 | `/users` | 用户 CRUD、角色与权限点管理（需 `user:read`） |
 | 反馈审阅 | `/feedback` | 正/负反馈与“仅看纠错”筛选、问题与回答回看、人工纠错与引用片段（需 `user:read`） |
 | 沙箱 Playground | `/sandbox` | 自定义代码执行、依赖包与环境变量、输入/输出合约调试 |
@@ -415,9 +415,12 @@ flowchart LR
 ```
 
 - **星型调度**：Hub 按 capability（`intent.classify` / `summary.compact` / `memory.recall` / `memory.extract`）从注册表选择 Agent；支持 `local` 进程内执行与 `http` 远程 worker、优先级、超时、健康摘除、故障转移和运行时注册。`AGENT_HUB_MODE=local|remote|hybrid` 控制拓扑。
-- **自定义 SubAgent**：`POST /v1/agents` 注册租户级 Agent（需 `AGENT_HUB_DYNAMIC_REGISTRATION=true`），支持 `kind=http` 与 `kind=sandbox`；注册表以 `(tenant_id, name)` 隔离，内置 Agent 为全局共享；`AGENT_HUB_REGISTRY_DRIVER=postgres` 时持久化到 `custom_agents` 并在启动时自动加载，`GET /v1/agents` / `GET|DELETE /v1/agents/{name}` 均按 `x-tenant-id` 限定。
-- **Sandbox SubAgent**：`kind=sandbox` 将 `{code,runtime,timeout_seconds,packages}` 存入注册表，由 `SandboxAgentExecutor` 经 Gateway `/v1/sandbox/execute` 执行；调用入口 `POST /v1/agents/{name}/call` 透传用户 Bearer，实际运行仍要求 `sandbox:execute`，代码上限 64KB、超时上限 60s，列表只返回脱敏元数据。
+- **自定义 SubAgent**：`POST /v1/agents` 注册租户级 Agent（需 `AGENT_HUB_DYNAMIC_REGISTRATION=true`），支持 `kind=http`、`kind=sandbox` 与 `kind=llm`；注册表以 `(tenant_id, name)` 隔离，内置 Agent 为全局共享；`AGENT_HUB_REGISTRY_DRIVER=postgres` 时持久化到 `custom_agents` 并在启动时自动加载，`GET /v1/agents` / `GET|DELETE /v1/agents/{name}` 均按 `x-tenant-id` 限定。
+- **领域专家（零代码 LLM）**：`kind=llm` 由 `LLMAgentExecutor` 执行，注册时提供专属 `prompt`、知识库隔离 `kb_ids` 与工具白名单 `tools`；执行时只检索配置的知识库，白名单外的工具不会被 `bind_tools` 暴露，检索与工具调用都会产出 `steps` 供调试器回放。
+- **Sandbox SubAgent**：`kind=sandbox` 将 `{code,runtime,timeout_seconds,packages}` 存入注册表，由 `SandboxAgentExecutor` 经 Gateway `/v1/sandbox/execute` 执行；调用入口 `POST /v1/agents/{name}/call` 透传用户 Bearer，实际运行仍要求 `sandbox:execute`，代码上限 64KB、超时上限 60s，列表只返回脱敏元数据。调用前自动把滚动摘要与检索 chunks 写入沙箱输入的 `context`，并注入短时效作用域令牌与 `nexusflow_sdk.py`（见下文「沙箱回调与 SDK」）。
 - **动态技能路由**：自定义 Agent 可声明 `skills`（如 `expense.approval`）；Intent 节点接收该租户的可用技能（`GET /v1/skills`），返回 `intent=skill` 与技能名；Chat 直接调用对应 SubAgent，失败/技能不存在时自动回退 RAG。SSE 增加 `intent.skill` 与 `stage(skill)` 事件。子 Agent 响应中的内部步骤会随运行记录持久化到 `rag_subagents.steps`，供控制台调试器还原内部循环。
+- **Supervisor 自主协同**：开启推理后，每个租户自定义 SubAgent 会额外桥接为 `subagent.<name>` 工具，推理循环可按需串联多个 SubAgent；工具结果里的 `steps` 会合并回各自的 `rag_subagents` 运行记录，并在轨迹坞中显示为独立子 Agent 窗口。
+- **反问与粘性追问**：子 Agent 返回 `need_clarification=true` 与 `question` 时，会话写入 `active_subagent` 并锁定该技能；下一轮即使意图识别判为知识问答，也会先回到同一个 SubAgent，完成回答后自动释放。
 - **身份联动**：网关校验 JWT 后将 `x-tenant-id` / `x-user-id` / `Authorization` 透传给 agent-hub；会话与消息按「租户 + 用户」隔离，匿名调用者落在 `default/anonymous`。
 - **意图路由**：Hub 调用 `intent.classify` 做 `knowledge_qa | chitchat | clarify | skill` 分类；`chitchat` / `clarify` 跳过检索直接回答，`skill` 交给技能路由，Agent 不可用时统一降级为知识问答。
 - **上下文压缩**：会话超出 `RAG_MAX_HISTORY` 时，Hub 调用 `summary.compact` 生成滚动摘要并写入 `rag_conversations.summary`；失败时改回原文窗口，仅损失上下文、不影响正确性。
@@ -451,8 +454,27 @@ flowchart LR
 
 - 字段：`round / label / kind(step|tool) / status(done|running|error|skipped) / detail / duration_ms / tool{name,args,result}`；单个响应最多保留 24 步，文本字段超长会截断。
 - `answer` 输出会自动剔除 `steps` / `tool_calls` / `rounds`，不影响用户看到的回答。
-- 沙箱型 SubAgent 未上报步骤时，以「沙箱执行（runtime · sandbox_id）」补一条，保证调试器至少能看到一次内部执行。
+- 沙箱型 SubAgent 的 `stdout` / `stderr` 会按行自动转成步骤（最多 12 行，`stderr` 标为 `error`），无需脚本额外上报；未上报步骤且无日志时，以「沙箱执行（runtime · sandbox_id）」补一条。
 - 存储位置：`rag_subagents.steps`；会话详情接口原样返回，控制台按 `round` 渲染轮次、工具徽标与闭环回边。
+
+### 沙箱回调与 SDK
+
+沙箱脚本需要检索知识或调用工具时，不需要把用户令牌带进沙箱：
+
+1. Gateway `/v1/sandbox/execute` 接收 `scope_kb_ids` / `scope_tools`，先按调用者身份校验知识库可读权限，再签发短时效 `sandbox` 类型 JWT（默认 `超时 + 60s`，上限 10 分钟）。
+2. 令牌与回调地址通过 `NEXUSFLOW_TOKEN` / `NEXUSFLOW_GATEWAY_URL` 注入，SDK 源码写入 `/tmp/nexusflow_sdk.py`；`sandbox` 令牌只能访问 `/v1/sandbox/callback/*`，不能调用普通 API。
+3. 脚本中直接 `import nexusflow_sdk`：
+
+```python
+import nexusflow_sdk
+
+data = nexusflow_sdk.load_input()          # /tmp/input.json，含 context.summary / context.chunks
+result = nexusflow_sdk.search("预算审批流程", top_k=10, final_top_n=5)
+tool = nexusflow_sdk.call_tool("search.query", {"query": "报销额度"})
+print(result["chunks"][0]["content"])
+```
+
+回调接口：`POST /v1/sandbox/callback/search` 与 `POST /v1/sandbox/callback/tools/{name}`；工具白名单目前只放行只读的 `search.query`，其它工具会被 403。`SANDBOX_CALLBACK_BASE_URL` 可在沙箱网络与网关地址不同时覆盖回调地址。
 
 ### 工具调用、双向联动、MCP 与人机协同
 
@@ -487,6 +509,8 @@ flowchart LR
 | `POST /v1/call` | agent 分支恒可用；tool 分支需 `AGENT_HUB_TOOLS_ENABLED` 或 `AGENT_HUB_WORKFLOW_ENABLED` | Hub 内部通用调用（供 DAG `agent` 节点与 Sandbox SubAgent 使用） |
 | `GET /v1/tools` | `AGENT_HUB_TOOLS_ENABLED` 或 `AGENT_HUB_WORKFLOW_ENABLED` | 工具契约列表 |
 | `POST /v1/agents/{name}/call` | `search:use`；sandbox agent 另需 `sandbox:execute` | Gateway 调用自定义 SubAgent |
+| `POST /v1/sandbox/callback/search` | 沙箱作用域令牌 | 沙箱脚本检索（仅令牌内 `kb_ids`） |
+| `POST /v1/sandbox/callback/tools/{name}` | 沙箱作用域令牌 | 沙箱脚本调用白名单工具（当前 `search.query`） |
 | `GET /v1/skills` | Hub 内部 | 租户可见技能（供 Intent/Router 使用） |
 | `POST /mcp` | `AGENT_HUB_MCP_ENABLED` | MCP Server（Streamable HTTP）：initialize / tools / resources / prompts，可返回 JSON 或 SSE |
 | `GET /mcp`、`DELETE /mcp` | `AGENT_HUB_MCP_ENABLED` | Streamable HTTP 通知流（`resources/subscribe` 更新） / 结束会话 |

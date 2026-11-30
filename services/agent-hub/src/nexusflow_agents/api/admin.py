@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Literal
 
@@ -8,8 +9,23 @@ from pydantic import BaseModel, Field
 
 from nexusflow_agents.core.config import get_hub_settings
 from nexusflow_agents.core.executor import validate_sandbox_config
-from nexusflow_agents.core.registry import VALID_CAPABILITIES, AgentSpec
-from nexusflow_agents.core.runtime import get_agent_store, get_registry
+from nexusflow_agents.core.registry import (
+    CAPABILITY_AGENT_CALL,
+    VALID_CAPABILITIES,
+    AgentSpec,
+)
+from nexusflow_agents.core.runtime import (
+    get_agent_store,
+    get_hub,
+    get_registry,
+    get_tools,
+)
+from nexusflow_agents.core.subagent_tools import (
+    register_subagent_tool,
+    unregister_subagent_tool,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["hub"])
 
@@ -22,11 +38,14 @@ MAX_SKILLS = 16
 class AgentRegistration(BaseModel):
     name: str = Field(min_length=2, max_length=64)
     capabilities: list[str] = Field(min_length=1)
-    kind: Literal["http", "sandbox"] = "http"
-    # Required for http agents; unused for sandbox agents.
+    kind: Literal["http", "sandbox", "llm"] = "http"
+    # Required for http agents; unused for sandbox/llm agents.
     endpoint: str = Field(default="", max_length=512)
     # Sandbox agents: {code, runtime, timeout_seconds, packages, env_vars}.
     sandbox: dict[str, Any] = Field(default_factory=dict)
+    # Zero-code LLM agents: dedicated prompt plus knowledge-base isolation.
+    prompt: str = Field(default="", max_length=8000)
+    kb_ids: list[str] = Field(default_factory=list, max_length=16)
     timeout_ms: int = Field(default=5000, ge=100, le=120000)
     priority: int = Field(default=100, ge=0, le=1000)
     ttl_seconds: int = Field(default=0, ge=0, le=86400)
@@ -124,6 +143,21 @@ def register_agent(request: Request, body: AgentRegistration) -> dict[str, objec
             status_code=422,
             detail=f"invalid skill names: {', '.join(invalid_skills)}",
         )
+    kb_ids = [item.strip() for item in body.kb_ids if item.strip()]
+    if body.kind == "llm":
+        if not body.prompt.strip():
+            raise HTTPException(
+                status_code=422, detail="llm agent requires a dedicated prompt"
+            )
+        if CAPABILITY_AGENT_CALL not in body.capabilities:
+            raise HTTPException(
+                status_code=422,
+                detail=f"llm agent requires the {CAPABILITY_AGENT_CALL} capability",
+            )
+        if body.endpoint:
+            raise HTTPException(
+                status_code=422, detail="llm agents do not accept an endpoint"
+            )
 
     sandbox_config: dict[str, Any] = {}
     if body.kind == "sandbox":
@@ -138,14 +172,14 @@ def register_agent(request: Request, body: AgentRegistration) -> dict[str, objec
             sandbox_config = validate_sandbox_config(sandbox_input)
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    elif not body.endpoint.startswith(("http://", "https://")):
+    elif body.kind == "http" and not body.endpoint.startswith(("http://", "https://")):
         raise HTTPException(status_code=422, detail="endpoint must be http(s)")
 
     spec = AgentSpec(
         name=body.name,
         capabilities=frozenset(body.capabilities),
         kind=body.kind,
-        endpoint="" if body.kind == "sandbox" else body.endpoint,
+        endpoint="" if body.kind in {"sandbox", "llm"} else body.endpoint,
         timeout_ms=body.timeout_ms,
         priority=body.priority,
         # Custom agents persist until deleted unless a heartbeat TTL is asked for.
@@ -158,10 +192,13 @@ def register_agent(request: Request, body: AgentRegistration) -> dict[str, objec
         tools=frozenset(body.tools),
         skills=frozenset(body.skills),
         sandbox=sandbox_config,
+        prompt=body.prompt.strip() if body.kind == "llm" else "",
+        kb_ids=frozenset(kb_ids if body.kind == "llm" else []),
         model=body.model,
         max_turns=body.max_turns,
         token_budget=body.token_budget,
-        # Running user code is always an execute-risk agent.
+        # Running user code is always an execute-risk agent; an LLM agent only
+        # reads its scoped knowledge bases unless tools raise the risk.
         risk="execute" if body.kind == "sandbox" else body.risk,
         tenant_id=tenant_id,
     )
@@ -174,6 +211,11 @@ def register_agent(request: Request, body: AgentRegistration) -> dict[str, objec
             status_code=500, detail=f"persist agent failed: {exc}"
         ) from exc
     get_registry().register(spec)
+    # 动态注册后立即桥接为推理工具，无需重启 Hub。
+    try:
+        register_subagent_tool(get_tools(), get_hub(), spec)
+    except Exception as exc:  # noqa: BLE001 - tool bridge is best-effort
+        logger.warning("bridge subagent tool failed: %s", exc)
     return {
         "registered": body.name,
         "tenant_id": tenant_id,
@@ -193,6 +235,10 @@ def deregister_agent(request: Request, name: str) -> dict[str, object]:
             status_code=500, detail=f"delete agent failed: {exc}"
         ) from exc
     removed = get_registry().deregister(name, tenant_id)
+    try:
+        unregister_subagent_tool(get_tools(), name, tenant_id)
+    except Exception as exc:  # noqa: BLE001 - tool bridge is best-effort
+        logger.warning("unbridge subagent tool failed: %s", exc)
     return {
         "removed": name,
         "tenant_id": tenant_id,

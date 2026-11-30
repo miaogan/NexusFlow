@@ -37,6 +37,7 @@ from nexusflow_agents.agents.rag.services.store import (
 from nexusflow_agents.agents.rag.services.summary import ConversationSummarizer, HttpSummarizer
 from nexusflow_agents.core.audit import get_audit
 from nexusflow_agents.core.pii import MaskSession, get_pii_shield
+from nexusflow_agents.core.subagent_tools import SUBAGENT_TOOL_PREFIX
 
 APPROVAL_PENDING_ANSWER = "该操作需要人工审批，已暂停执行。"
 
@@ -76,6 +77,30 @@ def _sandbox_steps(data: dict[str, Any]) -> list[dict[str, Any]]:
             "round": 1,
         }
     ]
+
+
+def _log_steps(data: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:
+    """把沙箱 stdout / stderr 转成可回放的内部步骤（每行一步）。"""
+    steps: list[dict[str, Any]] = []
+    for stream, status in (("stdout", "done"), ("stderr", "error")):
+        for line in str(data.get(stream) or "").splitlines():
+            text = line.strip()
+            if not text:
+                continue
+            steps.append(
+                {
+                    "key": f"log-{len(steps)}",
+                    "label": _step_text(text, 80),
+                    "kind": "step",
+                    "status": status,
+                    "detail": _step_text(text),
+                    "duration_ms": 0,
+                    "round": 1,
+                }
+            )
+            if len(steps) >= limit:
+                return steps
+    return steps
 
 
 def _raw_steps(data: dict[str, Any]) -> list[tuple[dict[str, Any], int]]:
@@ -148,7 +173,55 @@ def _subagent_steps(data: dict[str, Any]) -> list[dict[str, Any]]:
                 "result": _step_text(tool.get("result")),
             }
         steps.append(step)
-    return steps or _sandbox_steps(data)
+    # 沙箱日志（stdout/stderr）自动转成步骤，未自报 steps 时也能看到执行过程。
+    steps.extend(_log_steps(data))
+    if steps:
+        return steps[:MAX_SUBAGENT_STEPS]
+    return _sandbox_steps(data)
+
+
+def _subagent_tool_runs(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把推理循环里的 ``subagent.<name>`` 工具调用还原成子 Agent 运行记录。
+
+    这样 Supervisor 串联多个 SubAgent 时，每个被调用的子 Agent 都会在轨迹坞
+    里拥有自己的运行窗口与内部 steps。
+    """
+    started: dict[str, tuple[str, float]] = {}
+    runs: list[dict[str, Any]] = []
+    for event in events:
+        kind = event.get("type")
+        tool = str(event.get("tool") or "")
+        if not tool.startswith(SUBAGENT_TOOL_PREFIX):
+            continue
+        if kind == "tool_call":
+            started[tool] = (datetime.now(UTC).isoformat(), time.monotonic())
+            continue
+        if kind != "tool_result":
+            continue
+        started_at, began = started.pop(tool, (None, None))
+        data = event.get("result") if isinstance(event.get("result"), dict) else {}
+        ok = bool(event.get("ok", True))
+        ended_at = datetime.now(UTC).isoformat()
+        runs.append(
+            {
+                "skill": _step_text(
+                    data.get("skill") or tool[len(SUBAGENT_TOOL_PREFIX) :], 80
+                ),
+                "agent": _step_text(
+                    data.get("agent") or tool[len(SUBAGENT_TOOL_PREFIX) :], 80
+                ),
+                "status": "done" if ok else "error",
+                "started_at": started_at or ended_at,
+                "ended_at": ended_at,
+                "duration_ms": (
+                    int((time.monotonic() - began) * 1000) if began is not None else 0
+                ),
+                "error": "" if ok else _step_text(data.get("error") or "subagent failed"),
+                "mode": "tool",
+                "steps": _subagent_steps(data) if ok else [],
+            }
+        )
+    return runs
 
 
 class ChatService:
@@ -412,6 +485,11 @@ class ChatService:
                     "kb_id": req.kb_id,
                     "filters": req.filters,
                     "top_k": top_k,
+                    # 沙箱子 Agent 会收到滚动摘要与检索上下文。
+                    "summary": (
+                        prompt_summary if prompt_summary is not None else summary
+                    ),
+                    "chunks": prompt_chunks,
                 },
             )
         except ApprovalPending as exc:
@@ -420,6 +498,7 @@ class ChatService:
                 + f"（approval_id={exc.approval_id}）",
                 "citations": self._graph.citations(chunks),
                 "trace_id": retrieved.get("trace_id"),
+                "subagents": [],
             }
         except Exception:  # noqa: BLE001 - tool loop must never break chat
             return None
@@ -429,6 +508,8 @@ class ChatService:
             "answer": outcome.answer,
             "citations": self._graph.citations(chunks),
             "trace_id": retrieved.get("trace_id"),
+            # Supervisor 调用的子 Agent 也要落库，刷新后仍可回放。
+            "subagents": _subagent_tool_runs(outcome.events),
         }
 
     def _available_skills(self, tenant_id: str) -> list[str]:
@@ -447,6 +528,7 @@ class ChatService:
         tenant_id: str,
         user_id: str,
         auth_header: str | None,
+        kb_id: str = "",
     ) -> dict[str, Any] | None:
         if not skill or self._skills is None:
             return None
@@ -458,17 +540,24 @@ class ChatService:
                 tenant_id=tenant_id,
                 user_id=user_id,
                 auth_header=auth_header,
+                kb_id=kb_id,
             )
         except Exception as exc:  # noqa: BLE001 - degrade to normal RAG
             logger.warning("skill %s failed, falling back to RAG: %s", skill, exc)
             return None
-        answer = self._skills.answer(data).strip()
+        # 反问澄清：SubAgent 可返回 need_clarification + question，由会话保持
+        # active_subagent，下一轮直接回到同一个子 Agent。
+        clarify = bool(data.get("need_clarification") or data.get("need_clarify"))
+        question = str(data.get("question") or data.get("clarification") or "").strip()
+        answer = question if clarify and question else self._skills.answer(data).strip()
         if not answer:
             return None
         trace_id = data.get("trace_id")
         return {
             "answer": answer,
             "trace_id": trace_id if isinstance(trace_id, str) else None,
+            "need_clarification": clarify,
+            "question": question,
             # 子 Agent 自报的内部步骤，随运行记录一起展示在调试视图。
             "steps": _subagent_steps(data),
         }
@@ -498,6 +587,9 @@ class ChatService:
         tenant_id: str = "",
         agent: str = "",
         steps: list[dict[str, Any]] | None = None,
+        mode: str = "skill",
+        depth: int = 1,
+        detail: str = "",
     ) -> dict[str, Any] | None:
         """Persists one SubAgent run; lineage failures never fail the turn."""
         if conv is None or not skill:
@@ -514,9 +606,9 @@ class ChatService:
                 duration_ms,
                 self._usage_payload(),
                 error,
-                "skill",
-                1,
-                "",
+                mode,
+                depth,
+                detail,
                 steps,
             )
         except Exception as exc:  # noqa: BLE001 - lineage is best-effort
@@ -553,6 +645,9 @@ class ChatService:
                     req.workflow_id or "",
                 )
             history, summary = self._prepare_history(conv, tenant_id)
+        active_subagent = (
+            str(conv.get("active_subagent") or "") if conv is not None else ""
+        )
 
         memories = self._memory.recall(
             tenant_id, user_id, message, self._settings.memory_top_k
@@ -576,10 +671,20 @@ class ChatService:
         intent = self._intent.classify(
             masked_message, masked_history, tenant_id=tenant_id, skills=skills
         )
+        # 上一轮子 Agent 正在反问时，本轮回答直接回到同一个 SubAgent。
+        if intent.get("intent") != "skill" and active_subagent in skills:
+            intent = {
+                **intent,
+                "intent": "skill",
+                "skill": active_subagent,
+                "need_retrieval": False,
+                "source": "sticky",
+            }
         citations: list[dict[str, Any]] = []
         answer = ""
         trace_id = None
         subagent: dict[str, Any] | None = None
+        reasoning_subagents: list[dict[str, Any]] = []
         if intent.get("intent") == "skill":
             skill_name = str(intent.get("skill") or "")
             started_at = datetime.now(UTC).isoformat()
@@ -591,19 +696,27 @@ class ChatService:
                 tenant_id,
                 user_id,
                 auth_header,
+                req.kb_id or "",
             )
             duration_ms = int((time.monotonic() - started) * 1000)
             if skill_result is not None:
                 answer = str(skill_result["answer"])
                 trace_id = skill_result.get("trace_id")
+                clarify = bool(skill_result.get("need_clarification"))
                 subagent = {
                     "skill": skill_name,
-                    "status": "done",
+                    "status": "clarify" if clarify else "done",
                     "started_at": started_at,
                     "ended_at": datetime.now(UTC).isoformat(),
                     "duration_ms": duration_ms,
+                    "detail": "等待用户补充信息" if clarify else "",
                     "steps": skill_result.get("steps") or [],
                 }
+                if conv is not None:
+                    # 反问时锁定，下一轮追问继续交给同一个子 Agent。
+                    self._store.set_active_subagent(
+                        conv["id"], skill_name if clarify else ""
+                    )
             else:
                 # A stale/unavailable skill must not break the turn.
                 subagent = {
@@ -614,6 +727,8 @@ class ChatService:
                     "duration_ms": duration_ms,
                     "error": "skill unavailable; fell back to retrieval",
                 }
+                if conv is not None and active_subagent:
+                    self._store.set_active_subagent(conv["id"], "")
                 intent = {
                     **intent,
                     "intent": "knowledge_qa",
@@ -648,6 +763,7 @@ class ChatService:
                 answer = state.get("answer") or ""
                 citations = state.get("citations") or []
                 trace_id = state.get("trace_id")
+                reasoning_subagents = state.get("subagents") or []
             elif session.enabled:
                 # PII mode retrieves with the original query so searches for a
                 # phone/email still hit, then generates from masked context.
@@ -712,6 +828,8 @@ class ChatService:
             self._record_subagent(
                 conv, msg["id"], tenant_id=tenant_id, **subagent
             )
+        for run in reasoning_subagents:
+            self._record_subagent(conv, msg["id"], tenant_id=tenant_id, **run)
         self._remember(tenant_id, user_id, masked_message, answer)
 
         return ChatResponse(
@@ -768,6 +886,10 @@ class ChatService:
                 self._prepare_history, conv, tenant_id
             )
 
+        active_subagent = (
+            str(conv.get("active_subagent") or "") if conv is not None else ""
+        )
+
         memories = await run_in_threadpool(
             self._memory.recall,
             tenant_id,
@@ -798,6 +920,15 @@ class ChatService:
             tenant_id=tenant_id,
             skills=skills,
         )
+        # 上一轮子 Agent 正在反问时，本轮回答直接回到同一个 SubAgent。
+        if intent.get("intent") != "skill" and active_subagent in skills:
+            intent = {
+                **intent,
+                "intent": "skill",
+                "skill": active_subagent,
+                "need_retrieval": False,
+                "source": "sticky",
+            }
         yield {"type": "intent", **intent}
         yield {"type": "stage", "stage": "intent", "status": "done"}
 
@@ -818,13 +949,22 @@ class ChatService:
                 tenant_id,
                 user_id,
                 auth_header,
+                req.kb_id or "",
             )
             duration_ms = int((time.monotonic() - started) * 1000)
             if skill_result is not None:
+                clarify = bool(skill_result.get("need_clarification"))
                 answer = str(skill_result["answer"])
                 trace_id = skill_result.get("trace_id")
                 answer = session.output(answer)
                 self._audit_pii(session, tenant_id, user_id, trace_id)
+                # 反问时保持粘性，下一轮追问继续交给该子 Agent。
+                if conv is not None:
+                    await run_in_threadpool(
+                        self._store.set_active_subagent,
+                        conv["id"],
+                        skill if clarify else "",
+                    )
                 yield {"type": "token", "content": answer}
                 msg = await self._persist_reply(conv, answer, [], self._usage_payload())
                 run = await run_in_threadpool(
@@ -832,7 +972,7 @@ class ChatService:
                     conv,
                     msg["id"],
                     skill,
-                    "done",
+                    "clarify" if clarify else "done",
                     started_at,
                     datetime.now(UTC).isoformat(),
                     duration_ms,
@@ -840,6 +980,9 @@ class ChatService:
                     tenant_id,
                     "",
                     skill_result.get("steps") or [],
+                    "skill",
+                    1,
+                    "等待用户补充信息" if clarify else "",
                 )
                 if run is not None:
                     yield {"type": "subagent", "subagent": run}
@@ -856,7 +999,11 @@ class ChatService:
                     "usage": self._usage_payload(),
                 }
                 return
-            # Stale/unavailable skill: continue as knowledge QA.
+            # Stale/unavailable skill: release the sticky lock and fall back.
+            if conv is not None and active_subagent:
+                await run_in_threadpool(
+                    self._store.set_active_subagent, conv["id"], ""
+                )
             pending_subagent = {
                 "skill": skill,
                 "status": "degraded",
@@ -952,6 +1099,7 @@ class ChatService:
 
         answer = ""
         streamed = False
+        reasoning_events: list[dict[str, Any]] = []
         if self._reasoning is not None and self._reasoning.enabled:
             try:
                 async for event in self._reasoning.astream(
@@ -972,8 +1120,12 @@ class ChatService:
                         "kb_id": req.kb_id,
                         "filters": req.filters,
                         "top_k": top_k,
+                        # 沙箱子 Agent 会收到滚动摘要与检索上下文。
+                        "summary": masked_summary,
+                        "chunks": masked_chunks,
                     },
                 ):
+                    reasoning_events.append(event)
                     if event["type"] == "final":
                         answer = str(event.get("answer") or "")
                         if event.get("stopped") == "approval_required" and not answer:
@@ -1021,6 +1173,26 @@ class ChatService:
             if run is not None:
                 yield {"type": "subagent", "subagent": run}
             pending_subagent = None
+        for item in _subagent_tool_runs(reasoning_events):
+            run = await run_in_threadpool(
+                self._record_subagent,
+                conv,
+                msg["id"],
+                item["skill"],
+                item["status"],
+                item["started_at"],
+                item["ended_at"],
+                item["duration_ms"],
+                item["error"],
+                tenant_id,
+                item["agent"],
+                item["steps"],
+                item["mode"],
+                1,
+                "",
+            )
+            if run is not None:
+                yield {"type": "subagent", "subagent": run}
         self._remember(tenant_id, user_id, masked_message, answer)
         yield {
             "type": "done",

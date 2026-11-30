@@ -9,11 +9,13 @@ from fastapi.testclient import TestClient
 from nexusflow_agents.api import admin as admin_api
 from nexusflow_agents.core.agent_store import InMemoryAgentStore
 from nexusflow_agents.core.config import HubSettings
+from nexusflow_agents.core.hub import Hub
 from nexusflow_agents.core.registry import (
     CAPABILITY_INTENT,
     AgentRegistry,
     AgentSpec,
 )
+from nexusflow_agents.core.tooling import ToolRegistry, ToolService
 
 
 def _body(name: str = "custom.agent", capability: str = "agent.call") -> dict[str, Any]:
@@ -46,6 +48,9 @@ def client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, AgentRegistry, 
     )
     monkeypatch.setattr(admin_api, "get_registry", lambda: registry)
     monkeypatch.setattr(admin_api, "get_agent_store", lambda: store)
+    tools = ToolService(ToolRegistry())
+    monkeypatch.setattr(admin_api, "get_tools", lambda: tools)
+    monkeypatch.setattr(admin_api, "get_hub", lambda: Hub(registry, {}))
     app = FastAPI()
     app.include_router(admin_api.router)
     return TestClient(app), registry, store
@@ -317,3 +322,72 @@ def test_custom_agent_persist_failure_does_not_register(
 
     assert response.status_code == 500
     assert registry.get("custom.agent", "t1") is None
+
+
+def test_llm_agent_persists_prompt_kb_scope_and_tools(
+    client: tuple[TestClient, AgentRegistry, InMemoryAgentStore],
+) -> None:
+    http, registry, _ = client
+    body = {
+        "name": "finance.expert",
+        "capabilities": ["agent.call"],
+        "kind": "llm",
+        "skills": ["finance.review"],
+        "prompt": "你是企业财务专家，只回答预算与报销问题。",
+        "kb_ids": ["kb-finance", "kb-policy"],
+        "tools": ["search.query"],
+        "risk": "read",
+    }
+
+    response = http.post(
+        "/v1/agents", json=body, headers={"x-tenant-id": "t1"}
+    )
+
+    assert response.status_code == 201
+    spec = registry.get("finance.expert", "t1")
+    assert spec is not None
+    assert spec.kind == "llm"
+    assert spec.prompt.startswith("你是企业财务专家")
+    assert spec.kb_ids == frozenset({"kb-finance", "kb-policy"})
+    assert spec.tools == frozenset({"search.query"})
+    assert spec.risk == "read"
+
+    item = next(
+        agent
+        for agent in http.get(
+            "/v1/agents", headers={"x-tenant-id": "t1"}
+        ).json()["agents"]
+        if agent["name"] == "finance.expert"
+    )
+    assert item["kind"] == "llm"
+    assert item["prompt"].startswith("你是企业财务专家")
+    assert item["kb_ids"] == ["kb-finance", "kb-policy"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"prompt": "   "},
+        {"capabilities": ["tool.call"]},
+        {"endpoint": "http://127.0.0.1:9000/v1/call"},
+    ],
+)
+def test_llm_agent_rejects_invalid_configuration(
+    client: tuple[TestClient, AgentRegistry, InMemoryAgentStore],
+    overrides: dict[str, Any],
+) -> None:
+    http, registry, _ = client
+    body = {
+        "name": "finance.expert",
+        "capabilities": ["agent.call"],
+        "kind": "llm",
+        "prompt": "你是财务专家。",
+        **overrides,
+    }
+
+    response = http.post(
+        "/v1/agents", json=body, headers={"x-tenant-id": "t1"}
+    )
+
+    assert response.status_code == 422
+    assert registry.get("finance.expert", "t1") is None

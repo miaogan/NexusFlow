@@ -190,10 +190,13 @@ class ReasoningLoop:
         from langchain_core.messages import AIMessage, ToolMessage
 
         llm = self._generator.llm
-        tool_defs = self._tools.llm_tools()
+        ctx = self._context(envelope, auth_header, extra_ctx)
+        # 只暴露共享工具与该租户自己的 subagent.<name> 工具。
+        tool_defs = self._tools.llm_tools(
+            tenant_id=str(ctx.get("tenant_id") or "") or None
+        )
         bound = llm.bind_tools(tool_defs)
         messages = self._messages(query, history, chunks, summary, memories, corrected)
-        ctx = self._context(envelope, auth_header, extra_ctx)
 
         started = time.monotonic()
         seen: set[str] = set()
@@ -387,9 +390,13 @@ class ReasoningLoop:
         from langchain_core.messages import AIMessage, ToolMessage
 
         llm = self._generator.llm
-        bound = llm.bind_tools(self._tools.llm_tools())
-        messages = self._messages(query, history, chunks, summary, memories, corrected)
         ctx = self._context(envelope, auth_header, extra_ctx)
+        bound = llm.bind_tools(
+            self._tools.llm_tools(
+                tenant_id=str(ctx.get("tenant_id") or "") or None
+            )
+        )
+        messages = self._messages(query, history, chunks, summary, memories, corrected)
         outcome = ReasoningOutcome()
         started = time.monotonic()
         seen: set[str] = set()

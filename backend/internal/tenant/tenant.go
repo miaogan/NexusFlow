@@ -9,6 +9,10 @@ type Principal struct {
 	Roles       []string
 	Departments []string
 	Permissions []string
+	// Sandbox-scoped tokens carry only the knowledge bases and tools the
+	// sandbox script may use; regular access tokens leave these empty.
+	KBIDs []string
+	Tools []string
 }
 
 type ctxKey struct{}

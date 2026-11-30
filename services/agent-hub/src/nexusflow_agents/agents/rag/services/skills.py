@@ -38,6 +38,7 @@ class SkillRouter:
         tenant_id: str,
         user_id: str,
         auth_header: str | None = None,
+        kb_id: str = "",
     ) -> dict[str, Any]:
         result = self._hub.call_skill(
             skill,
@@ -46,6 +47,7 @@ class SkillRouter:
                 "tenant_id": tenant_id,
                 "user_id": user_id,
                 "auth_header": auth_header or "",
+                "kb_id": kb_id,
             },
         )
         if not result.ok:

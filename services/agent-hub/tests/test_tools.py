@@ -110,6 +110,29 @@ def test_llm_tools_uses_openai_shape() -> None:
     assert tools[0]["function"]["name"] == "demo.echo"
 
 
+def test_llm_tools_are_tenant_scoped() -> None:
+    service = ToolService(ToolRegistry())
+    service.register(
+        ToolSpec(name="subagent.a", description="tenant a"),
+        lambda payload, ctx: {},
+        tenant_id="t1",
+    )
+    service.register(
+        ToolSpec(name="search.query", description="shared"),
+        lambda payload, ctx: {},
+    )
+
+    def names(tenant_id: str | None) -> set[str]:
+        return {
+            item["function"]["name"]
+            for item in service.llm_tools(tenant_id=tenant_id)
+        }
+
+    assert names("t1") == {"subagent.a", "search.query"}
+    assert names("t2") == {"search.query"}
+    assert names(None) == {"subagent.a", "search.query"}
+
+
 def test_build_tool_service_respects_switches() -> None:
     from nexusflow_agents.core.bootstrap import build_tool_service
 

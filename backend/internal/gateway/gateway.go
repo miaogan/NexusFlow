@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -217,6 +218,11 @@ func (g *Gateway) Router() *gin.Engine {
 	// Internal event ingest used by the processing worker / workflow engine.
 	// Authenticated with WEBHOOK_EVENTS_TOKEN instead of a user credential.
 	r.POST("/v1/internal/events", g.ingestWebhookEvent)
+
+	// Sandbox callbacks: authenticated with a short-lived scoped token that
+	// executeSandbox injects into the sandbox environment.
+	r.POST("/v1/sandbox/callback/search", SandboxAuth(g.secret), g.sandboxCallbackSearch)
+	r.POST("/v1/sandbox/callback/tools/:name", SandboxAuth(g.secret), g.sandboxCallbackTool)
 
 	v1 := r.Group("/v1", Auth(g.secret, g.allowAnon, g.blacklist, g.apiKeys), APIKeyRateLimit(), RateLimit(50, 100))
 	v1.POST("/auth/logout", g.logout)
@@ -1046,6 +1052,9 @@ type sandboxReq struct {
 	EnvVars        map[string]string `json:"env_vars"`
 	InputJSON      string            `json:"input_json"`
 	TimeoutSeconds int32             `json:"timeout_seconds"`
+	// 沙箱作用域：限制脚本可回调的知识库与工具。
+	ScopeKBIDs []string `json:"scope_kb_ids"`
+	ScopeTools []string `json:"scope_tools"`
 }
 
 func (g *Gateway) executeSandbox(c *gin.Context) {
@@ -1061,14 +1070,49 @@ func (g *Gateway) executeSandbox(c *gin.Context) {
 	if body.TimeoutSeconds <= 0 {
 		body.TimeoutSeconds = 30
 	}
-	ctx, _ := g.callerContext(c)
+	ctx, principal := g.callerContext(c)
+	scopeKB, ok := g.resolveSandboxScope(c, body.ScopeKBIDs)
+	if !ok {
+		return
+	}
+	scopeTools := normalizeSandboxTools(body.ScopeTools)
+	if len(scopeKB) > 0 && len(scopeTools) == 0 {
+		// A scoped sandbox may always retrieve its own knowledge base.
+		scopeTools = []string{sandboxCallbackToolSearch}
+	}
+	env := make(map[string]string, len(body.EnvVars)+4)
+	for key, value := range body.EnvVars {
+		env[key] = value
+	}
+	if len(scopeKB) > 0 {
+		ttl := time.Duration(int(body.TimeoutSeconds)+60) * time.Second
+		if ttl > 10*time.Minute {
+			ttl = 10 * time.Minute
+		}
+		token, err := tenant.IssueSandboxToken(
+			g.secret, principal, scopeKB, scopeTools, ttl,
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "issue sandbox token: " + err.Error()})
+			return
+		}
+		env["NEXUSFLOW_GATEWAY_URL"] = sandboxCallbackBase(c)
+		env["NEXUSFLOW_TOKEN"] = token
+		env["NEXUSFLOW_KB_IDS"] = strings.Join(scopeKB, ",")
+		if len(scopeTools) > 0 {
+			env["NEXUSFLOW_TOOLS"] = strings.Join(scopeTools, ",")
+		}
+	}
+	if runtime := strings.ToLower(strings.TrimSpace(body.Runtime)); runtime == "" || strings.HasPrefix(runtime, "python") {
+		env["NEXUSFLOW_SDK_PY"] = sandboxSDKSource
+	}
 	resp, err := g.sandbox.Execute(ctx, &pb.CodeExecuteRequest{
 		TaskId:         "web-playground",
 		NodeId:         "playground",
 		Runtime:        rt,
 		Code:           body.Code,
 		Packages:       body.Packages,
-		EnvVars:        body.EnvVars,
+		EnvVars:        env,
 		InputJson:      body.InputJSON,
 		TimeoutSeconds: body.TimeoutSeconds,
 	})
@@ -1083,6 +1127,7 @@ func (g *Gateway) executeSandbox(c *gin.Context) {
 		"stderr":      resp.GetStderr(),
 		"sandbox_id":  resp.GetSandboxId(),
 		"error_msg":   resp.GetErrorMsg(),
+		"scoped":      len(scopeKB) > 0,
 	})
 }
 

@@ -57,6 +57,8 @@ class ConversationSummary(BaseModel):
     id: str
     kb_id: str = "default"
     workflow_id: str = ""
+    # Sticky SubAgent waiting for a clarification reply; empty when idle.
+    active_subagent: str = ""
     title: str
     message_count: int
     created_at: str

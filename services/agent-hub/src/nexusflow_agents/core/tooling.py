@@ -40,20 +40,37 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._tools: dict[str, ToolSpec] = {}
+        # Tenant-owned tools (bridged SubAgents) stay invisible to other tenants.
+        self._tenants: dict[str, str] = {}
 
-    def register(self, spec: ToolSpec) -> None:
+    def register(self, spec: ToolSpec, tenant_id: str = "") -> None:
         with self._lock:
             self._tools[spec.name] = spec
+            self._tenants[spec.name] = tenant_id
 
     def get(self, name: str) -> ToolSpec | None:
         with self._lock:
             return self._tools.get(name)
 
-    def list(self) -> list[ToolSpec]:
+    def remove(self, name: str, tenant_id: str | None = None) -> bool:
         with self._lock:
-            return sorted(self._tools.values(), key=lambda spec: spec.name)
+            owner = self._tenants.get(name, "")
+            if tenant_id is not None and owner != tenant_id:
+                return False
+            self._tenants.pop(name, None)
+            return self._tools.pop(name, None) is not None
 
-    def snapshot(self) -> list[dict[str, Any]]:
+    def list(self, tenant_id: str | None = None) -> list[ToolSpec]:
+        with self._lock:
+            specs = [
+                spec
+                for name, spec in self._tools.items()
+                if tenant_id is None
+                or self._tenants.get(name, "") in {"", tenant_id}
+            ]
+        return sorted(specs, key=lambda spec: spec.name)
+
+    def snapshot(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         return [
             {
                 "name": spec.name,
@@ -64,7 +81,7 @@ class ToolRegistry:
                 "timeout_ms": spec.timeout_ms,
                 "requires_approval": spec.requires_approval,
             }
-            for spec in self.list()
+            for spec in self.list(tenant_id)
         ]
 
 
@@ -122,17 +139,29 @@ class ToolService:
     def registry(self) -> ToolRegistry:
         return self._registry
 
-    def register(self, spec: ToolSpec, handler: ToolHandler) -> None:
-        self._registry.register(spec)
+    def register(
+        self, spec: ToolSpec, handler: ToolHandler, tenant_id: str = ""
+    ) -> None:
+        self._registry.register(spec, tenant_id)
         self._handlers[spec.name] = handler
 
-    def specs(self) -> list[dict[str, Any]]:
-        return self._registry.snapshot()
+    def unregister(self, name: str, tenant_id: str | None = None) -> bool:
+        removed = self._registry.remove(name, tenant_id)
+        if removed:
+            self._handlers.pop(name, None)
+        return removed
 
-    def llm_tools(self, names: frozenset[str] | None = None) -> list[dict[str, Any]]:
+    def specs(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        return self._registry.snapshot(tenant_id)
+
+    def llm_tools(
+        self,
+        names: frozenset[str] | None = None,
+        tenant_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         """OpenAI-compatible function definitions for bind_tools."""
         tools: list[dict[str, Any]] = []
-        for spec in self._registry.list():
+        for spec in self._registry.list(tenant_id):
             if names and spec.name not in names:
                 continue
             tools.append(

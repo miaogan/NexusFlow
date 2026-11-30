@@ -5,7 +5,11 @@ from typing import Any
 
 from nexusflow_agents.agents.rag.core.config import Settings
 from nexusflow_agents.agents.rag.schemas import ChatMessage, ChatRequest
-from nexusflow_agents.agents.rag.services.chat import ChatService
+from nexusflow_agents.agents.rag.services.chat import (
+    ChatService,
+    _subagent_steps,
+    _subagent_tool_runs,
+)
 from nexusflow_agents.agents.rag.services.store import (
     ConversationNotFound,
     InMemoryConversationStore,
@@ -96,9 +100,17 @@ class StaticIntent:
 
 
 class FakeSkills:
-    def __init__(self, answer: str = "skill answer", fail: bool = False) -> None:
+    def __init__(
+        self,
+        answer: str = "skill answer",
+        fail: bool = False,
+        clarify: bool = False,
+        question: str = "请补充报销金额",
+    ) -> None:
         self.answer_text = answer
         self.fail = fail
+        self.clarify = clarify
+        self.question = question
         self.calls: list[dict[str, Any]] = []
 
     def available(self, tenant_id: str) -> list[str]:
@@ -116,6 +128,7 @@ class FakeSkills:
         tenant_id: str,
         user_id: str,
         auth_header: str | None = None,
+        kb_id: str = "",
     ) -> dict[str, Any]:
         self.calls.append(
             {
@@ -123,11 +136,16 @@ class FakeSkills:
                 "message": message,
                 "tenant": tenant_id,
                 "user": user_id,
+                "kb_id": kb_id,
             }
         )
         if self.fail:
             raise RuntimeError("skill down")
-        return {"answer": self.answer_text, "trace_id": "tr-skill"}
+        data: dict[str, Any] = {"answer": self.answer_text, "trace_id": "tr-skill"}
+        if self.clarify:
+            data["need_clarification"] = True
+            data["question"] = self.question
+        return data
 
     def answer(self, data: dict[str, Any]) -> str:
         return str(data.get("answer") or "")
@@ -663,3 +681,108 @@ def test_chat_survives_correction_lookup_failure() -> None:
 
     assert resp.answer == "generated answer"
     assert graph.calls[0]["corrected"] == []
+
+
+def test_subagent_tool_events_become_runs_with_steps() -> None:
+    events = [
+        {"type": "tool_call", "tool": "subagent.finance.expert", "args": {}},
+        {
+            "type": "tool_result",
+            "tool": "subagent.finance.expert",
+            "ok": True,
+            "result": {
+                "agent": "finance.expert",
+                "skill": "finance.review",
+                "answer": "预算需审批",
+                "steps": [{"label": "检索知识库", "kind": "step", "status": "done"}],
+            },
+        },
+    ]
+
+    runs = _subagent_tool_runs(events)
+
+    assert len(runs) == 1
+    assert runs[0]["agent"] == "finance.expert"
+    assert runs[0]["skill"] == "finance.review"
+    assert runs[0]["status"] == "done"
+    assert runs[0]["mode"] == "tool"
+    assert runs[0]["steps"][0]["label"] == "检索知识库"
+
+
+def test_failed_subagent_tool_event_marks_error() -> None:
+    events = [
+        {"type": "tool_call", "tool": "subagent.chart", "args": {}},
+        {
+            "type": "tool_result",
+            "tool": "subagent.chart",
+            "ok": False,
+            "result": {"error": "sandbox down"},
+        },
+    ]
+
+    runs = _subagent_tool_runs(events)
+
+    assert len(runs) == 1
+    assert runs[0]["status"] == "error"
+    assert runs[0]["error"] == "sandbox down"
+    assert runs[0]["steps"] == []
+
+
+def test_clarification_locks_active_subagent_for_follow_ups() -> None:
+    store = InMemoryConversationStore()
+    skills = FakeSkills(clarify=True)
+    intent = StaticIntent("skill", skill="translate")
+    service = ChatService(
+        store,
+        FakeGraph(),
+        Settings(_env_file=None),
+        intent=intent,
+        skills=skills,
+    )
+
+    first = service.chat(ChatRequest(message="我要报销"), "t1", "u1", None)
+
+    assert first.answer == "请补充报销金额"
+    detail = store.get("t1", "u1", first.conversation_id)
+    assert detail is not None
+    assert detail["active_subagent"] == "translate"
+    runs = store.list_subagents(first.conversation_id)
+    assert runs[-1]["status"] == "clarify"
+    assert runs[-1]["skill"] == "translate"
+
+    # 下一轮意图识别仍判为知识问答，但会话粘性把它交回同一个 SubAgent。
+    intent.intent = "knowledge_qa"
+    intent.skill = None
+    skills.clarify = False
+    skills.answer_text = "已按 5000 元提交"
+    second = service.chat(
+        ChatRequest(message="5000 元", conversation_id=first.conversation_id),
+        "t1",
+        "u1",
+        None,
+    )
+
+    assert second.answer == "已按 5000 元提交"
+    assert [call["skill"] for call in skills.calls] == ["translate", "translate"]
+    detail = store.get("t1", "u1", first.conversation_id)
+    assert detail is not None
+    assert detail["active_subagent"] == ""
+    assert detail["messages"][-1]["content"] == "已按 5000 元提交"
+
+
+def test_sandbox_stdout_and_stderr_become_debug_steps() -> None:
+    steps = _subagent_steps(
+        {
+            "sandbox_id": "sbx-1",
+            "stdout": "加载数据\n渲染图表\n",
+            "stderr": "警告：字体缺失",
+        }
+    )
+
+    assert [step["label"] for step in steps] == [
+        "加载数据",
+        "渲染图表",
+        "警告：字体缺失",
+    ]
+    assert [step["status"] for step in steps] == ["done", "done", "error"]
+    assert all(step["round"] == 1 for step in steps)

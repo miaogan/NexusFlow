@@ -44,6 +44,29 @@ with open("/tmp/output.json", "w", encoding="utf-8") as fh:
 	}
 }
 
+func TestServiceWritesInjectedSDKFile(t *testing.T) {
+	svc := newTestService(t)
+	code := `
+import nexusflow_sdk
+print(nexusflow_sdk.VALUE)
+`
+	resp := svc.Execute(context.Background(), ExecuteRequest{
+		Runtime: "python:3.11",
+		Code:    code,
+		Env: map[string]string{
+			"NEXUSFLOW_SDK_PY": `VALUE = "sdk-ok"`,
+		},
+		Timeout: 15 * time.Second,
+	})
+
+	if !resp.Success {
+		t.Fatalf("execute failed: %s (stderr=%s)", resp.ErrorMsg, resp.Stderr)
+	}
+	if !strings.Contains(resp.Stdout, "sdk-ok") {
+		t.Fatalf("expected injected SDK output, got %q", resp.Stdout)
+	}
+}
+
 func TestServiceCapturesFailure(t *testing.T) {
 	svc := newTestService(t)
 	resp := svc.Execute(context.Background(), ExecuteRequest{

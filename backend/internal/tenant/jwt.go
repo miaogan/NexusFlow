@@ -12,6 +12,9 @@ import (
 const (
 	TokenTypeAccess  = "access"
 	TokenTypeRefresh = "refresh"
+	// TokenTypeSandbox is a short-lived, scope-limited token injected into a
+	// sandbox process so its Python script can call retrieval/tool callbacks.
+	TokenTypeSandbox = "sandbox"
 )
 
 // Claims is the JWT payload issued by the unified auth center.
@@ -21,7 +24,10 @@ type Claims struct {
 	Departments []string `json:"departments"`
 	Roles       []string `json:"roles"`
 	Permissions []string `json:"permissions,omitempty"`
-	TokenType   string   `json:"token_type,omitempty"`
+	// Sandbox tokens: allowed index/knowledge-base IDs and tool names.
+	KBIDs     []string `json:"kb_ids,omitempty"`
+	Tools     []string `json:"tools,omitempty"`
+	TokenType string   `json:"token_type,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -77,6 +83,8 @@ func ParseTokenInfo(secret, raw, expected string) (TokenInfo, error) {
 			Roles:       claims.Roles,
 			Departments: claims.Departments,
 			Permissions: claims.Permissions,
+			KBIDs:       claims.KBIDs,
+			Tools:       claims.Tools,
 		},
 		ID:   claims.ID,
 		Type: typ,
@@ -95,6 +103,36 @@ func IssueToken(secret string, p Principal, ttl time.Duration) (string, error) {
 // IssueRefreshToken mints a refresh token.
 func IssueRefreshToken(secret string, p Principal, ttl time.Duration) (string, error) {
 	return issue(secret, p, ttl, TokenTypeRefresh)
+}
+
+// IssueSandboxToken mints a short-lived token scoped to the given knowledge
+// bases (already resolved to index IDs) and tool names. It is only accepted by
+// the sandbox callback routes, never by the regular API.
+func IssueSandboxToken(
+	secret string, p Principal, kbIDs, tools []string, ttl time.Duration,
+) (string, error) {
+	claims := Claims{
+		TenantID:    p.TenantID,
+		UserID:      p.UserID,
+		Roles:       p.Roles,
+		Departments: p.Departments,
+		Permissions: []string{"sandbox:callback"},
+		KBIDs:       kbIDs,
+		Tools:       tools,
+		TokenType:   TokenTypeSandbox,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.NewString(),
+			Subject:   p.UserID,
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+		},
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+}
+
+// ParseSandboxToken validates a sandbox-scoped token.
+func ParseSandboxToken(secret, raw string) (TokenInfo, error) {
+	return ParseTokenInfo(secret, raw, TokenTypeSandbox)
 }
 
 func issue(secret string, p Principal, ttl time.Duration, typ string) (string, error) {

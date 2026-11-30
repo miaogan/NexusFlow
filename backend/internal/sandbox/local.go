@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -107,7 +108,7 @@ func (i *localInstance) RunCode(ctx context.Context, code, entryFile string, arg
 	case strings.HasPrefix(i.runtime, "node"):
 		bin = "node"
 	default:
-		bin = "python3"
+		bin = pythonBinary()
 	}
 	cmdArgs := append([]string{full}, args...)
 	cmd := exec.CommandContext(ctx, bin, cmdArgs...)
@@ -133,4 +134,20 @@ func (i *localInstance) RunCode(ctx context.Context, code, entryFile string, arg
 
 func (i *localInstance) Destroy(_ context.Context) error {
 	return os.RemoveAll(i.dir)
+}
+
+// pythonBinary keeps the development backend working on hosts where the
+// interpreter is named "python" instead of "python3". Windows also ships a
+// broken "python3" App Execution Alias, so "python" is preferred there.
+func pythonBinary() string {
+	candidates := []string{"python3", "python"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"python", "python3"}
+	}
+	for _, candidate := range candidates {
+		if _, err := exec.LookPath(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "python3"
 }

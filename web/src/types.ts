@@ -409,7 +409,7 @@ export interface SubAgentRecord {
   name: string;
   tenant_id: string;
   /** `local` marks the hub's built-in read-only agents. */
-  kind: "http" | "sandbox" | "local";
+  kind: "http" | "sandbox" | "llm" | "local";
   capabilities: string[];
   endpoint: string;
   priority: number;
@@ -421,6 +421,10 @@ export interface SubAgentRecord {
   model: string;
   tools: string[];
   skills: string[];
+  /** 领域专家型 SubAgent 的专属 Prompt（仅 llm）。 */
+  prompt?: string;
+  /** 领域专家型 SubAgent 的知识库隔离范围（仅 llm，为空表示不检索）。 */
+  kb_ids?: string[];
   sandbox?: SubAgentSandboxSummary;
   permissions?: string[];
   input_schema?: Record<string, unknown>;
@@ -437,7 +441,7 @@ export interface SubAgentSandboxInput {
 
 export interface SubAgentInput {
   name: string;
-  kind: "http" | "sandbox";
+  kind: "http" | "sandbox" | "llm";
   capabilities: string[];
   endpoint?: string;
   skills?: string[];
@@ -445,6 +449,12 @@ export interface SubAgentInput {
   timeout_ms?: number;
   risk?: string;
   sandbox?: SubAgentSandboxInput;
+  /** 领域专家型必填，最长 8000 字。 */
+  prompt?: string;
+  /** 领域专家型可选，最多 16 个知识库 id，为空表示不检索。 */
+  kb_ids?: string[];
+  /** 领域专家型可选工具白名单，如 search.query / sandbox.execute / workflow.run。 */
+  tools?: string[];
 }
 
 export interface SkillInfo {

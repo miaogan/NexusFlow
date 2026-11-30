@@ -26,7 +26,7 @@ VALID_CAPABILITIES = {
 class AgentSpec:
     name: str
     capabilities: frozenset[str]
-    kind: Literal["local", "http", "sandbox"]
+    kind: Literal["local", "http", "sandbox", "llm"]
     endpoint: str = ""
     timeout_ms: int = 5000
     priority: int = 100
@@ -43,6 +43,10 @@ class AgentSpec:
     skills: frozenset[str] = frozenset()
     # Sandbox SubAgent payload: {code, runtime, timeout_seconds, packages, env_vars}.
     sandbox: dict[str, Any] = field(default_factory=dict)
+    # Zero-code LLM SubAgent: dedicated system prompt and knowledge-base scope.
+    # An empty prompt falls back to the hub's default assistant prompt.
+    prompt: str = ""
+    kb_ids: frozenset[str] = frozenset()
     model: str = ""
     max_turns: int = 0
     token_budget: int = 0
@@ -226,6 +230,8 @@ class AgentRegistry:
                     "tools": sorted(state.spec.tools),
                     "skills": sorted(state.spec.skills),
                     "sandbox": _sandbox_summary(state.spec.sandbox),
+                    "prompt": state.spec.prompt,
+                    "kb_ids": sorted(state.spec.kb_ids),
                     "tenant_scope": state.spec.tenant_scope,
                     "input_schema": state.spec.input_schema,
                     "output_schema": state.spec.output_schema,
@@ -238,6 +244,16 @@ class AgentRegistry:
                 }
                 for state in states
             ]
+
+    def all(self, tenant_id: str | None = None) -> list[AgentSpec]:
+        """Returns registered specs (all tenants when ``tenant_id`` is None)."""
+        with self._lock:
+            specs = [
+                state.spec
+                for state in self._agents.values()
+                if tenant_id is None or state.spec.tenant_id in {"", tenant_id}
+            ]
+        return sorted(specs, key=lambda spec: (spec.tenant_id, spec.name))
 
     def by_kind(
         self, kind: str, tenant_id: str | None = None

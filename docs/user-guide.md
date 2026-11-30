@@ -246,7 +246,13 @@ curl -s $GATEWAY/v1/workflows/runs/<run_id>/approve -X POST \
 
 ### 3.6 SubAgent 与 MCP
 
-“SubAgent 管理”页面可以注册 HTTP 或 Sandbox Agent，声明能力与技能，并发起调试调用（写操作需 `user:write`，Hub 需开启动态注册）。
+“SubAgent 管理”页面提供三形态向导，选择后按形态填写字段；右侧 Playground 可直接调试（写操作需 `user:write`，Hub 需开启动态注册）：
+
+- **领域专家（零代码）**：填写专属 Prompt、知识库隔离（可多选，留空不检索）与工具白名单（`search.query` / `sandbox.execute` / `workflow.run`）。平台用内置模型执行，不会运行用户代码；白名单外的工具不会被模型看到。
+- **代码沙箱**：填写运行时、依赖包与代码；执行前平台会自动注入会话摘要与检索片段（脚本从 `/tmp/input.json` 的 `context` 读取），并把 `stdout` / `stderr` 逐行展示为调试步骤。脚本可 `import nexusflow_sdk`，用 `nexusflow_sdk.search(...)` / `call_tool(...)` 回调当前知识库（使用短时效作用域令牌，不会拿到用户 token）。
+- **远程服务**：填写 HTTP(S) Endpoint，平台转发 `message` / `history` 与租户、用户、trace 头。
+
+子 Agent 返回 `need_clarification: true` 与 `question` 时，会话会锁定该技能；下一轮用户补充信息会直接回到同一个 SubAgent，回答完成后自动释放。推理模式下，每个自定义 SubAgent 还会以 `subagent.<name>` 工具暴露给 Supervisor，可被自主串联调用。
 
 开启 `AGENT_HUB_MCP_ENABLED=true` 后，Agent Hub 在 `http://127.0.0.1:8001/mcp` 暴露 MCP（Streamable HTTP）。客户端配置示例：
 

@@ -82,6 +82,8 @@ class PostgresAgentStore:
                     tools          JSONB NOT NULL DEFAULT '[]'::jsonb,
                     skills         JSONB NOT NULL DEFAULT '[]'::jsonb,
                     sandbox        JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    prompt         TEXT NOT NULL DEFAULT '',
+                    kb_ids         JSONB NOT NULL DEFAULT '[]'::jsonb,
                     model          VARCHAR(128) NOT NULL DEFAULT '',
                     max_turns      INTEGER NOT NULL DEFAULT 0,
                     token_budget   INTEGER NOT NULL DEFAULT 0,
@@ -101,6 +103,15 @@ class PostgresAgentStore:
             conn.execute(
                 "ALTER TABLE custom_agents "
                 "ADD COLUMN IF NOT EXISTS skills JSONB NOT NULL DEFAULT '[]'::jsonb"
+            )
+            # Zero-code LLM SubAgents: dedicated prompt and KB isolation.
+            conn.execute(
+                "ALTER TABLE custom_agents "
+                "ADD COLUMN IF NOT EXISTS prompt TEXT NOT NULL DEFAULT ''"
+            )
+            conn.execute(
+                "ALTER TABLE custom_agents "
+                "ADD COLUMN IF NOT EXISTS kb_ids JSONB NOT NULL DEFAULT '[]'::jsonb"
             )
             conn.execute(
                 """
@@ -131,13 +142,14 @@ class PostgresAgentStore:
                 INSERT INTO custom_agents (
                     tenant_id, name, capabilities, kind, endpoint, timeout_ms,
                     priority, ttl_seconds, version, input_schema, output_schema,
-                    permissions, tenant_scope, tools, skills, sandbox, model,
-                    max_turns, token_budget, risk, created_by
+                    permissions, tenant_scope, tools, skills, sandbox, prompt,
+                    kb_ids, model, max_turns, token_budget, risk, created_by
                 ) VALUES (
                     %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s,
+                    %s, %s
                 )
                 ON CONFLICT (tenant_id, name) DO UPDATE SET
                     capabilities = EXCLUDED.capabilities,
@@ -154,6 +166,8 @@ class PostgresAgentStore:
                     tools = EXCLUDED.tools,
                     skills = EXCLUDED.skills,
                     sandbox = EXCLUDED.sandbox,
+                    prompt = EXCLUDED.prompt,
+                    kb_ids = EXCLUDED.kb_ids,
                     model = EXCLUDED.model,
                     max_turns = EXCLUDED.max_turns,
                     token_budget = EXCLUDED.token_budget,
@@ -177,6 +191,8 @@ class PostgresAgentStore:
                     Jsonb(sorted(spec.tools)),
                     Jsonb(sorted(spec.skills)),
                     Jsonb(spec.sandbox),
+                    spec.prompt,
+                    Jsonb(sorted(spec.kb_ids)),
                     spec.model,
                     spec.max_turns,
                     spec.token_budget,
@@ -199,6 +215,7 @@ def spec_from_row(row: dict[str, Any]) -> AgentSpec:
     permissions = row.get("permissions") or []
     tools = row.get("tools") or []
     skills = row.get("skills") or []
+    kb_ids = row.get("kb_ids") or []
     return AgentSpec(
         name=str(row["name"]),
         capabilities=frozenset(str(item) for item in capabilities),
@@ -215,6 +232,8 @@ def spec_from_row(row: dict[str, Any]) -> AgentSpec:
         tools=frozenset(str(item) for item in tools),
         skills=frozenset(str(item) for item in skills),
         sandbox=dict(row.get("sandbox") or {}),
+        prompt=str(row.get("prompt") or ""),
+        kb_ids=frozenset(str(item) for item in kb_ids),
         model=str(row.get("model") or ""),
         max_turns=int(row.get("max_turns") or 0),
         token_budget=int(row.get("token_budget") or 0),

@@ -8,12 +8,14 @@ from nexusflow_agents.core.agent_store import AgentStore, build_agent_store
 from nexusflow_agents.core.config import HubSettings, get_hub_settings
 from nexusflow_agents.core.executor import (
     HttpExecutor,
+    LLMAgentExecutor,
     LocalExecutor,
     SandboxAgentExecutor,
 )
 from nexusflow_agents.core.hub import Hub
 from nexusflow_agents.core.lifecycle import AgentLifecycle, BackgroundPool
 from nexusflow_agents.core.local_agents import LOCAL_HANDLERS
+from nexusflow_agents.core.subagent_tools import register_subagent_tools
 from nexusflow_agents.core.registry import (
     CAPABILITY_INTENT,
     CAPABILITY_MEMORY_EXTRACT,
@@ -147,16 +149,19 @@ class Runtime:
     agent_store: AgentStore
 
 
-def _load_custom_agents(registry: AgentRegistry, store: AgentStore) -> None:
+def _load_custom_agents(
+    registry: AgentRegistry, store: AgentStore
+) -> list[AgentSpec]:
     try:
         specs = store.list()
     except Exception as exc:  # noqa: BLE001 - never block hub startup
         logger.warning("load custom agents failed: %s", exc)
-        return
+        return []
     for spec in specs:
         registry.register(spec)
     if specs:
         logger.info("loaded %d custom agents from registry", len(specs))
+    return specs
 
 
 def build_runtime(settings: HubSettings | None = None) -> Runtime:
@@ -165,10 +170,22 @@ def build_runtime(settings: HubSettings | None = None) -> Runtime:
     agent_store = build_agent_store(
         settings.registry_driver, settings.registry_database_url
     )
-    _load_custom_agents(registry, agent_store)
+    custom_specs = _load_custom_agents(registry, agent_store)
     local_executor = LocalExecutor(LOCAL_HANDLERS)
     http_executor = HttpExecutor(settings.health_timeout_seconds)
     sandbox_executor = SandboxAgentExecutor(rag_settings.gateway_url)
+    # ToolService is built before the hub so LLM SubAgents can honour their
+    # tool whitelist against the same registry the reasoning loop uses.
+    tools = build_tool_service(settings)
+    llm_executor = LLMAgentExecutor(
+        base_url=rag_settings.llm_base_url,
+        api_key=rag_settings.llm_api_key,
+        model_name=rag_settings.llm_model,
+        timeout_seconds=rag_settings.llm_timeout_seconds,
+        gateway_url=rag_settings.gateway_url,
+        tools=tools,
+        retrieve_timeout_seconds=rag_settings.search_timeout_seconds,
+    )
     background = BackgroundPool(
         settings.background_workers,
         max_pending=max(16, settings.background_workers * 8),
@@ -179,11 +196,15 @@ def build_runtime(settings: HubSettings | None = None) -> Runtime:
             "local": local_executor,
             "http": http_executor,
             "sandbox": sandbox_executor,
+            "llm": llm_executor,
         },
         max_attempts=settings.max_attempts,
         fail_threshold=settings.fail_threshold,
         background=background,
     )
+    # Bridge tenant SubAgents into reasoning tools (subagent.<name>).
+    if settings.tools_enabled or settings.reasoning_enabled or settings.mcp_enabled:
+        register_subagent_tools(tools, hub, custom_specs)
     lifecycle = AgentLifecycle(
         registry,
         http_executor,
@@ -195,6 +216,6 @@ def build_runtime(settings: HubSettings | None = None) -> Runtime:
         hub=hub,
         lifecycle=lifecycle,
         http_executor=http_executor,
-        tools=build_tool_service(settings),
+        tools=tools,
         agent_store=agent_store,
     )
