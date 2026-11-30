@@ -380,6 +380,10 @@ PENDING → FETCHED → PARSING → PARSED → CHUNKED → EMBEDDED → INDEXED 
 | GET/POST/DELETE | `/v1/knowledge-bases/:id/permissions` | `kb:read` + 服务端校验 `kb:admin` | 列出 / 授权 / 撤销 |
 | GET | `/v1/usage` | `usage:read` | 租户用量、配额与余量 |
 | GET | `/v1/system/capabilities` | 登录态 | 运行模式与解析/索引/模型/存储/队列/沙箱的真实或降级状态 |
+| GET/PUT/DELETE | `/v1/guardrail/policy` | `guardrail:read` / `guardrail:write` | 查看、保存或清除租户内容门禁策略 |
+| POST | `/v1/guardrail/scan` | `guardrail:read` | 按当前策略干跑一段文本，不写事件 |
+| GET | `/v1/guardrail/events` | `guardrail:read` | 查询最近的判定事件（不返回原文） |
+| GET | `/v1/guardrail/stats` | `guardrail:read` | 近 7 天判定与分类聚合 |
 | DELETE | `/v1/files/:id` | `file:delete` + `kb:editor` | 级联删除对象、向量与任务 |
 | POST | `/v1/files/:id/reindex` | `task:write` + `kb:editor` | 从已解析内容重建索引 |
 | GET/POST | `/v1/connectors` | `kb:write` | 外部数据源连接器列表 / 创建（配置加密存储） |
@@ -760,6 +764,7 @@ make e2e-demo      # 全流程验证并刷新 docs/e2e-evidence.md
 - 用户与角色支持三种存储：`memory`（dev-all 单进程默认）、`redis`（`IDENTITY_DRIVER=redis`）与 `postgres`（`IDENTITY_DRIVER=postgres` + `IDENTITY_DATABASE_URL`），后两者供独立部署的 Auth / User 服务跨进程共享；postgres 启动时自动建表并复用内置角色种子。Compose 真机冒烟已验证自动建表、种子管理员登录及 Gateway 身份读取。
 - 登出通过令牌吊销名单即时生效：JWT 携带 `jti`，登出时将该 id 写入 `TOKEN_BLACKLIST_DRIVER`（`memory` 单进程 / `redis` 供 gateway 与 auth-service 共享）并设置剩余有效期 TTL；网关在每次鉴权时拦截已吊销的 access token，auth-service 在 validate/refresh 时拒绝已吊销的 refresh token。Redis 不可用时自动降级为内存名单并告警。
 - 运行轨迹在流式问答结束时落库：意图、阶段、工具调用、审批等事件写入 `rag_messages.trace_events`（带毫秒时间戳，最多 200 条），重新打开历史会话时按这些事件重建与实时一致的运行图；子 Agent 的调用窗口与内部 `steps` 同样来自持久化记录。子 Agent 未上报 `steps` 时，调试器只能显示调用窗口与沙箱执行元数据，无法展开其内部循环。
+- LLM 出入门禁：`llm-gateway` 内置 Go 规则引擎（归一化、词表、注入正则、隐藏字符、密钥与流式持有窗口），`GUARDRAIL_MODE=off|observe|enforce` 默认 `observe`；RAG 输入由 agent-hub 在检索前调用 `/internal/guardrail/check` 复用同一份策略，输出由网关统一过滤，命中返回 `content_filter`；配置 `GUARDRAIL_DATABASE_URL` 后可启用租户策略（`guardrail_policies`）、判定事件（`guardrail_events`）与控制台 `/guardrail` 页面；`GET /v1/system/capabilities` 会显示 `guardrail` 的驱动与降级状态。
 - 工具调用、审批、审计与工作流运行状态默认仍为进程内实现（`ToolService` / `ApprovalService` / `AuditLog` / `MemoryRunStore`），重启会丢失；生产多副本按需开启 `AGENT_HUB_APPROVAL_DRIVER=postgres`、`AGENT_HUB_AUDIT_DRIVER=postgres`（`AGENT_HUB_STATE_DATABASE_URL`）与 `WORKFLOW_RUN_STORE_DRIVER=postgres`（`WORKFLOW_RUN_DATABASE_URL`），分别落库 `agent_approvals` / `audit_logs` 与 `workflow_executions` / `workflow_approvals`。`audit_logs` 建议按月分区并配置保留策略。
 - MCP 支持 Streamable HTTP（`POST /mcp`，可返回 JSON 或单次 SSE；`GET /mcp` 通知流；`DELETE /mcp` 结束会话）、旧版 HTTP+SSE（`GET /mcp/sse` + `POST /mcp/messages`）与 stdio（`python -m nexusflow_agents.mcp.stdio`），均复用同一套分发：`initialize`、`tools/list|call`、`resources/list|templates/list|read|subscribe|unsubscribe`、`prompts/list|get`。资源为只读视图（`nexusflow://agents`、`nexusflow://skills`、`nexusflow://tools` 及单条模板），订阅后由 `GET /mcp` 轮询快照并推送 `notifications/resources/updated`，资源目录变化时推送 `notifications/resources/list_changed`；提示词为 Hub 内置模板（`rag_answer` / `summarize` / `intent_classify`）。`AGENT_HUB_MCP_SESSION_DRIVER=postgres` 时会话存在性/租户/订阅写入共享 `mcp_sessions`，跨副本可续接同一会话（SSE 流仍绑定当前副本），并按 `AGENT_HUB_MCP_SESSION_TTL_SECONDS` 清理空闲会话；默认 memory 驱动为单副本模式。外部工具默认 `risk=external` 且需审批，`sandbox.execute` 默认不通过 MCP 暴露（`AGENT_HUB_MCP_ALLOW_SANDBOX` 显式开启）。
 - 推理模式的生成轮按 token 增量下发，工具调用阶段的内容会被抑制；`tool_call` / `tool_result` 逐条下发，工具在独立线程执行并受 `AGENT_HUB_REASONING_TOOL_TIMEOUT_SECONDS` 限制，执行期间按 `AGENT_HUB_REASONING_TOOL_PROGRESS_SECONDS` 发送 `tool_progress`，超时发送 `tool_timeout` 并把失败结果交回模型。预算耗尽或工具异常回退普通生成时，最终回答仍以单个 `token` 事件下发。

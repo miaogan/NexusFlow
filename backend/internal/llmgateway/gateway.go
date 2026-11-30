@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nexusflow/nexusflow/backend/internal/platform/metrics"
 )
 
 // Route is one upstream OpenAI-compatible provider.
@@ -32,6 +34,9 @@ type Options struct {
 	Timeout       time.Duration
 	Quota         *Quota
 	Logger        *slog.Logger
+	Guard         *Guard
+	GuardToken    string
+	GuardEvents   GuardrailEventSink
 }
 
 type routeState struct {
@@ -72,6 +77,9 @@ type Gateway struct {
 	logger        *slog.Logger
 	failThreshold int
 	cooldown      time.Duration
+	guard         *Guard
+	guardToken    string
+	guardEvents   GuardrailEventSink
 }
 
 func New(opts Options) *Gateway {
@@ -102,6 +110,9 @@ func New(opts Options) *Gateway {
 		logger:        logger,
 		failThreshold: threshold,
 		cooldown:      cooldown,
+		guard:         opts.Guard,
+		guardToken:    strings.TrimSpace(opts.GuardToken),
+		guardEvents:   opts.GuardEvents,
 	}
 }
 
@@ -113,6 +124,8 @@ func NewHandler(g *Gateway) http.Handler {
 	})
 	mux.HandleFunc("/v1/chat/completions", g.handleChat)
 	mux.HandleFunc("/v1/embeddings", g.handleEmbeddings)
+	mux.HandleFunc("/internal/guardrail/check", g.handleGuardrailCheck)
+	mux.Handle("/metrics", metrics.Handler())
 	return mux
 }
 
@@ -128,6 +141,10 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	stream, _ := payload["stream"].(bool)
 	tenant := tenantOf(r)
+	if allowed, verdict := g.checkInput(r, payload); !allowed {
+		writeContentPolicyError(w, verdict)
+		return
+	}
 	estimate := estimateTokens(payload)
 	key, ok := g.reserve(w, tenant, estimate)
 	if !ok {
@@ -226,7 +243,7 @@ func (g *Gateway) forward(
 		}
 		state.succeed()
 		if stream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			g.relayStream(w, resp, estimate, quotaKey)
+			g.relayStream(w, resp, estimate, quotaKey, r)
 			return
 		}
 		defer resp.Body.Close()
@@ -236,9 +253,14 @@ func (g *Gateway) forward(
 			return
 		}
 		g.adjustQuota(quotaKey, usageTokens(raw, estimate)-estimate)
+		filtered, blocked := g.filterResponse(r, raw)
+		if blocked {
+			writeContentFilteredResponse(w, raw)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(raw)
+		_, _ = w.Write(filtered)
 		return
 	}
 	status := http.StatusBadGateway
@@ -251,7 +273,11 @@ func (g *Gateway) forward(
 }
 
 // relayStream passes SSE through and records usage from the final usage chunk.
-func (g *Gateway) relayStream(w http.ResponseWriter, resp *http.Response, estimate int64, quotaKey string) {
+func (g *Gateway) relayStream(w http.ResponseWriter, resp *http.Response, estimate int64, quotaKey string, r *http.Request) {
+	if g.guard != nil && g.guard.EnforceFor(r.Context(), tenantOf(r)) {
+		g.relayStreamGuarded(w, resp, estimate, quotaKey, r)
+		return
+	}
 	defer resp.Body.Close()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

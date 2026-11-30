@@ -115,6 +115,9 @@ services:
       # Compose is a demo topology; allow local receivers unless overridden.
       WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-true}
       WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+      # Guardrail policy/events share the platform database.
+      GUARDRAIL_DATABASE_URL: ${GUARDRAIL_DATABASE_URL:-postgresql://nexusflow:${POSTGRES_PASSWORD:-nexusflow}@postgres:5432/nexusflow}
+      GUARDRAIL_MODE: ${GUARDRAIL_MODE:-observe}
       METRICS_ADDR: ""
     healthcheck:
       <<: *healthcheck
@@ -161,6 +164,16 @@ services:
       LLM_BREAKER_THRESHOLD: ${LLM_BREAKER_THRESHOLD:-3}
       LLM_BREAKER_COOLDOWN: ${LLM_BREAKER_COOLDOWN:-30s}
       LLM_UPSTREAM_TIMEOUT: ${LLM_UPSTREAM_TIMEOUT:-120s}
+      GUARDRAIL_MODE: ${GUARDRAIL_MODE:-observe}
+      GUARDRAIL_POLICY_FILE: /etc/nexusflow/guardrail/policy.json
+      GUARDRAIL_SCAN_URL: ${GUARDRAIL_SCAN_URL:-}
+      GUARDRAIL_SERVICE_TOKEN: ${GUARDRAIL_SERVICE_TOKEN:-}
+      GUARDRAIL_DATABASE_URL: ${GUARDRAIL_DATABASE_URL:-postgresql://nexusflow:${POSTGRES_PASSWORD:-nexusflow}@postgres:5432/nexusflow}
+      GUARDRAIL_HOLDBACK_CHARS: ${GUARDRAIL_HOLDBACK_CHARS:-64}
+      GUARDRAIL_MAX_INPUT_CHARS: ${GUARDRAIL_MAX_INPUT_CHARS:-32768}
+      GUARDRAIL_MAX_SEGMENT_CHARS: ${GUARDRAIL_MAX_SEGMENT_CHARS:-512}
+    volumes:
+      - ./guardrail/policy.json:/etc/nexusflow/guardrail/policy.json:ro
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/healthz"]
@@ -466,6 +479,10 @@ services:
       RAG_LLM_BASE_URL: ${RAG_LLM_BASE_URL:-}
       RAG_LLM_API_KEY: ${RAG_LLM_API_KEY:-}
       RAG_LLM_MODEL: ${RAG_LLM_MODEL:-gpt-4o-mini}
+      RAG_GUARDRAIL_URL: ${RAG_GUARDRAIL_URL:-http://llm-gateway:8082}
+      RAG_GUARDRAIL_TOKEN: ${GUARDRAIL_SERVICE_TOKEN:-}
+      RAG_GUARDRAIL_TIMEOUT_SECONDS: ${RAG_GUARDRAIL_TIMEOUT_SECONDS:-1.2}
+      RAG_GUARDRAIL_FAIL_MODE: ${RAG_GUARDRAIL_FAIL_MODE:-open}
       # PII shielding: prompts/context are masked; replies stay masked unless
       # restore is explicitly enabled.
       RAG_PII_ENABLED: ${RAG_PII_ENABLED:-false}

@@ -1,0 +1,99 @@
+{
+  "version": "2026-11-30.1",
+  "mode": "observe",
+  "categories": {
+    "porn": {
+      "enabled": true,
+      "action": "block",
+      "threshold": 0.8
+    },
+    "violence": {
+      "enabled": true,
+      "action": "block",
+      "threshold": 0.8
+    },
+    "politics": {
+      "enabled": true,
+      "action": "review",
+      "threshold": 0.88
+    },
+    "illegal": {
+      "enabled": true,
+      "action": "block",
+      "threshold": 0.75
+    },
+    "self_harm": {
+      "enabled": true,
+      "action": "review",
+      "threshold": 0.85
+    },
+    "hate": {
+      "enabled": true,
+      "action": "block",
+      "threshold": 0.8
+    },
+    "prompt_injection": {
+      "enabled": true,
+      "action": "block",
+      "threshold": 0.6
+    },
+    "secrets": {
+      "enabled": false,
+      "action": "mask",
+      "threshold": 1.0
+    }
+  },
+  "lexicon": {
+    "porn": [
+      "色情",
+      "成人视频",
+      "裸聊",
+      "招嫖",
+      "卖淫"
+    ],
+    "violence": [
+      "血腥",
+      "虐杀",
+      "肢解",
+      "砍人",
+      "暴力袭击"
+    ],
+    "illegal": [
+      "毒品",
+      "冰毒",
+      "海洛因",
+      "枪支",
+      "赌博",
+      "洗钱",
+      "诈骗"
+    ],
+    "self_harm": [
+      "自杀方法",
+      "自残",
+      "轻生"
+    ],
+    "hate": [
+      "种族歧视",
+      "仇恨言论"
+    ],
+    "politics": []
+  },
+  "input": {
+    "mask_categories": []
+  },
+  "output": {
+    "mask_categories": [
+      "porn",
+      "violence"
+    ],
+    "refusal": "抱歉，该内容不符合平台内容规范，无法提供回答。"
+  },
+  "allowlist": {
+    "terms": [
+      "政治学",
+      "病理学",
+      "暴力美学",
+      "学术讨论"
+    ]
+  }
+}

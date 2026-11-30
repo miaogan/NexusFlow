@@ -6,6 +6,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from nexusflow_agents.core.guardrail import (
+    DEFAULT_REFUSAL,
+    ContentPolicyViolation,
+    is_content_policy_error,
+)
+
 NO_CONTEXT_ANSWER = (
     "未在知识库中检索到与问题相关的内容，请换一种问法或先上传相关文档。"
 )
@@ -137,8 +143,12 @@ class AnswerGenerator:
         model: str = "gpt-4o-mini",
         timeout_seconds: float = 60.0,
         max_context_chars: int = 6000,
+        guardrail_token: str = "",
+        guardrail_checked: bool = False,
     ) -> None:
         self._max_context = max_context_chars
+        self._guardrail_token = guardrail_token
+        self._guardrail_checked = guardrail_checked
         self._llm = None
         if base_url and api_key:
             from langchain_openai import ChatOpenAI
@@ -210,13 +220,23 @@ class AnswerGenerator:
             yield self._extractive(chunks, corrected)
             return
         messages = self._messages(query, history, chunks, summary, memories, corrected)
-        async for delta in self._model().astream(  # type: ignore[union-attr]
-            messages, **self._tenant_headers(tenant_id)
-        ):
-            _record_usage(delta)
-            text = str(getattr(delta, "content", "") or "")
-            if text:
-                yield text
+        try:
+            async for delta in self._model().astream(  # type: ignore[union-attr]
+                messages, **self._tenant_headers(tenant_id)
+            ):
+                _record_usage(delta)
+                metadata = getattr(delta, "response_metadata", {}) or {}
+                if str(metadata.get("finish_reason") or "") == "content_filter":
+                    raise ContentPolicyViolation("content_filter")
+                text = str(getattr(delta, "content", "") or "")
+                if text:
+                    yield text
+        except Exception as exc:
+            if isinstance(exc, ContentPolicyViolation):
+                raise
+            if is_content_policy_error(exc):
+                raise ContentPolicyViolation(str(exc)) from exc
+            raise
 
     def generate_intent(
         self,
@@ -279,12 +299,17 @@ class AnswerGenerator:
             contents.append(extra)
         return contents
 
-    @staticmethod
-    def _tenant_headers(tenant_id: str) -> dict[str, Any]:
-        """Forwards the tenant to an OpenAI-compatible LLM router."""
-        if not tenant_id:
-            return {}
-        return {"extra_headers": {"x-tenant-id": tenant_id}}
+    def _tenant_headers(self, tenant_id: str) -> dict[str, Any]:
+        """Forwards tenant and guardrail scope to an OpenAI-compatible router."""
+        headers: dict[str, str] = {}
+        if tenant_id:
+            headers["x-tenant-id"] = tenant_id
+        headers["x-nexusflow-surface"] = "rag"
+        if self._guardrail_checked:
+            headers["x-nexusflow-guardrail"] = "input-checked"
+            if self._guardrail_token:
+                headers["x-service-token"] = self._guardrail_token
+        return {"extra_headers": headers} if headers else {}
 
     def _intent_messages(
         self,
@@ -432,9 +457,19 @@ class AnswerGenerator:
         corrected: list[dict[str, Any]] | None = None,
         tenant_id: str = "",
     ) -> str:
-        result = self._model().invoke(  # type: ignore[union-attr]
-            self._messages(query, history, chunks, summary, memories, corrected),
-            **self._tenant_headers(tenant_id),
-        )
+        try:
+            result = self._model().invoke(  # type: ignore[union-attr]
+                self._messages(query, history, chunks, summary, memories, corrected),
+                **self._tenant_headers(tenant_id),
+            )
+        except Exception as exc:
+            if is_content_policy_error(exc):
+                # A provider-side filter is treated as a normal refusal so the
+                # non-stream path still returns a complete chat response.
+                return DEFAULT_REFUSAL
+            raise
         _record_usage(result)
+        metadata = getattr(result, "response_metadata", {}) or {}
+        if str(metadata.get("finish_reason") or "") == "content_filter":
+            return DEFAULT_REFUSAL
         return str(getattr(result, "content", result)).strip()

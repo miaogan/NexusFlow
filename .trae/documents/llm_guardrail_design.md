@@ -44,6 +44,8 @@ NexusFlow 目前只有 PII 脱敏（`services/agent-hub/src/nexusflow_agents/cor
 3. 流式输出不泄露已判定违规的片段。
 4. 单实例可承载 50 RPS 的对话输入输出检查。
 5. 全量单测、集成测试、对抗语料回归可重复执行。
+6. 本地单机（docker compose）可一键启动，门禁规则增量常驻内存 < 50MB。
+7. 本地组件不依赖运行时外部下载，模型与依赖在构建期固化（云端 LLM / MinerU / embedding / rerank 除外）。
 
 ### 1.3 非目标
 
@@ -113,6 +115,64 @@ NexusFlow 目前只有 PII 脱敏（`services/agent-hub/src/nexusflow_agents/cor
 5. 没有拦截审计与前端提示。
 6. Python 侧对上游 400 与 `finish_reason=content_filter` 没有处理，可能回退重试或落库空答案。
 
+### 3.4 部署档位与资源基线
+
+同一套代码提供多个档位，通过配置切换，不维护分支。当前阶段以 `local` 为主，2C4G 的 `lite` 预算保留作参考。
+
+| 档位 | 目标环境 | 门禁实现 | 资源增量 | 外部依赖 |
+|---|---|---|---|---|
+| `local`（当前默认） | 本地单机 / 开发机 | Go 规则内嵌；可选 LLM Guard 侧车 | 按机器配置 | 云 API 为主，也可换本地模型 |
+| `lite`（备选，暂缓） | 2C4G 单机 / 边缘 | Go 规则内嵌 `llm-gateway` | +30–50MB RSS，<1ms / 1KB | 无 |
+| `standard` | 4C8G 及以上 | `lite` + LLM Guard 侧车（small INT8） | +1 个服务，+500–700MB RSS | 模型随镜像分发，无运行时外部 API |
+| `enterprise` | 8C16G+ / K8s | `standard` + 中文内容安全 API + 策略管理 | 出网 + 按量费用 | 厂商 API |
+
+当前阶段以 `local` 为主：本地单机 docker compose，模型能力默认走云 API，也可替换为本地 LLM / MinerU / embedding / rerank；不再以 2C4G 作为硬约束。
+
+以下 2C4G 预算仅作为 `lite` 备选档位的参考，暂不作为当前交付目标：
+
+| 组件 | 估算 RSS |
+|---|---|
+| OS + Docker | 300–500MB |
+| PostgreSQL | 150–250MB |
+| Redis | 30–50MB |
+| Qdrant（单节点） | 200–400MB |
+| Go 服务（gateway / llm-gateway / auth / user / ingestion / processing / query / workflow / sandbox） | 300–400MB |
+| agent-hub（单进程，含 intent / summary / memory） | 300–500MB |
+| LlamaIndex 服务（本地编排，embedding/rerank 走云端） | 150–300MB |
+| 静态前端 | 20MB |
+| 合计 | 约 1.5–2.4GB |
+
+剩余约 1.6–2.5GB 用于峰值与页缓存。该档位的明确假设：**LLM、MinerU、embedding、rerank 全部走云厂商 API，本地不加载任何推理模型**；本地只运行编排、检索与门禁规则。LLM Guard 侧车与 RabbitMQ 不在该档位运行。agent-hub 必须使用单进程多角色（in-process），不要拆成 intent / summary / memory 四个容器；拆分后每个进程额外占用 200–300MB，4GB 不再成立。若把任一模型能力放回本机，应升级到 `standard` 或使用独立节点。
+
+部署形态有三种，当前以第一种为主：
+
+1. **本地单机（当前默认，`local`）**：控制面、数据库、向量库、agent-hub、LlamaIndex 编排都在本机；LLM、MinerU、embedding、rerank 默认走云 API，也可替换为本地服务。硬件建议 8C16G 起；本地 LLM 另需 GPU 或大内存。
+2. **2C4G 精简（备选，暂缓）**：控制面在 2C4G，模型全部走云；资源预算见上表。
+3. **全本地 air-gapped**：LLM、MinerU、embedding、rerank、控制面全部在内网；控制面 2C4G 可行，但模型节点必须另配。
+
+若使用 30Mbps 出口（仅 2C4G 备选）：
+
+- 云 LLM 的流式 token 流量可忽略。
+- 云端 MinerU 需要上传原文件并下载解析结果，是主要带宽消耗。
+- embedding 批处理是第二消耗，大批量入库在 30Mbps 下会明显变慢；建议控制批次与并发。
+- rerank 请求体很小，可忽略。
+- 建议该档位把单文件上传上限从 100MB 降到 20MB，或改为对象存储直传。
+- `lite` 档位不新增任何外部调用。
+
+云模式出网要求：
+
+- `llm-gateway` → LLM 供应商。
+- `processing-worker` → `MINERU_TARGET`。
+- `llamaindex` → embedding 与 rerank 云 API。
+- `query-service` → rerank 云 API（如启用独立 `RERANK_URL`）。
+- agent-hub memory → `MEMORY_EMBEDDING_BASE_URL`（如启用长期记忆向量化）。
+- 其余组件不需要公网出口。
+
+air-gapped 要求：
+
+- 所有镜像、模型权重、依赖包在构建期打包，运行时不访问 Hugging Face 或公网。
+- 云 API 模式下，只有上述模型调用方需要出网。
+
 ---
 
 ## 4. 总体架构
@@ -121,8 +181,8 @@ NexusFlow 目前只有 PII 脱敏（`services/agent-hub/src/nexusflow_agents/cor
 
 ```
                     ┌──────────────────────────────┐
-                    │  guardrail service (Python)  │
-                    │  LLM Guard + 中文内容安全     │
+                    │  guardrail service（可选）    │
+                    │  LLM Guard / 中文内容安全     │
                     │  /v1/scan  /healthz /readyz  │
                     └──────────────▲───────────────┘
                                    │ 内部调用（服务令牌）
@@ -130,7 +190,7 @@ NexusFlow 目前只有 PII 脱敏（`services/agent-hub/src/nexusflow_agents/cor
         │                          │                          │
 ┌───────┴────────┐        ┌────────┴─────────┐        ┌───────┴────────┐
 │ Go Gateway     │        │ llm-gateway      │        │ agent-hub      │
-│ 入口快检(可选)  │        │ 输出强制检查      │        │ RAG 输入检查    │
+│ 入口快检(可选)  │        │ 规则 + 输出检查   │        │ RAG 输入规则    │
 │                │        │ 非 RAG 输入检查   │        │ 拒答与轨迹      │
 └───────┬────────┘        └────────┬─────────┘        └───────┬────────┘
         │                          │                          │
@@ -141,14 +201,16 @@ NexusFlow 目前只有 PII 脱敏（`services/agent-hub/src/nexusflow_agents/cor
                               └─────────┘
 ```
 
+`lite` 档位不部署 guardrail service，规则直接内嵌在 `llm-gateway` 与 agent-hub；图中其余组件不变。`standard` 及以上才启用独立检测服务。
+
 ### 4.2 职责矩阵
 
 | 组件 | 输入检查 | 输出检查 | 策略决策 | 业务拒答 | 审计 |
 |---|---|---|---|---|---|
 | Go Gateway `/v1/chat` | 可选轻量规则 | 不负责 | 否 | 否 | 否 |
-| `llm-gateway` | 非 RAG 入口 | 全部模型输出 | 调用 PDP | 返回标准错误 | 结构化日志 + 指标 |
-| agent-hub | RAG / intent / summary / memory 输入 | 不重复检查 | 调用 PDP | 是 | `guardrail.*` 审计 + 轨迹 |
-| guardrail service | 检测 | 检测 | 策略求值 | 否 | 写 `guardrail_events` |
+| `llm-gateway` | 非 RAG 入口 | 全部模型输出 | 本地规则 + 可选 PDP | 返回标准错误 | 结构化日志 + 指标 |
+| agent-hub | RAG / intent / summary / memory 输入 | 不重复检查 | 本地规则 + 可选 PDP | 是 | `guardrail.*` 审计 + 轨迹 |
+| guardrail service（standard+） | 检测 | 检测 | 策略求值 | 否 | 写 `guardrail_events` |
 | 控制台 | - | - | 策略查看/编辑（P3） | 展示拒答卡片 | 查询事件 |
 
 ### 4.3 为什么输入检查要分两处
@@ -291,7 +353,7 @@ RAG 的 prompt 由 `services/agent-hub/src/nexusflow_agents/agents/rag/services/
 
 ### 7.1 分层检测
 
-```
+```text
 文本
  │
  ├─ 归一化（NFKC、全角、零宽、同形字、有界解码）
@@ -305,21 +367,31 @@ RAG 的 prompt 由 `services/agent-hub/src/nexusflow_agents/agents/rag/services/
        └─ 分类映射、阈值、超时、熔断、缓存
 ```
 
+`lite` 档位只执行前两段（归一化 + 本地规则），不加载 LLM Guard 与供应商。
+
 ### 7.2 LLM Guard 使用范围
 
 LLM Guard（Protect AI 开源）适合做“语言无关”和“注入类”检测，不适合直接承担中文色情/政治分类。
 
-| Scanner | 用途 | 中文适用性 | 默认 |
-|---|---|---|---|
-| `PromptInjection` | 提示注入 | 中（模型偏英文，需规则补充） | 开 |
-| `InvisibleText` | 隐藏字符、零宽 | 高 | 开 |
-| `Regex` | 自定义模式 | 高 | 开 |
-| `Secrets` | 密钥、令牌泄露 | 高 | 开 |
-| `BanTopics` | 主题零样本分类 | 低（需多语言模型） | 关 |
-| `Toxicity` | 毒性分类 | 低（英文模型） | 关 |
-| `Anonymize` | PII 匿名化 | 高 | 关（与现有 PII 冲突） |
-| `Deanonymize` | PII 还原 | 高 | 关 |
-| `Language` | 语种识别 | 高 | 开 |
+本节适用于 `standard` / `enterprise` 档位。`lite` 档位不加载任何模型，只运行本地规则，见 3.4 与 7.7。
+
+| Scanner | 用途 | 中文适用性 | 默认 | 轻量实现 |
+|---|---|---|---|---|
+| `PromptInjection` | 提示注入 | 中（模型偏英文，需规则补充） | 开 | `ProtectAI/deberta-v3-small-prompt-injection-v2` ONNX INT8（142M 参数，量化后约 150MB） |
+| `InvisibleText` | 隐藏字符、零宽 | 高 | 开 | 纯规则，无模型 |
+| `Regex` | 自定义模式 | 高 | 开 | 纯规则，无模型 |
+| `Secrets` | 密钥、令牌泄露 | 高 | 开 | 正则 + 熵检测，无模型 |
+| `BanTopics` | 主题零样本分类 | 低（需多语言模型） | 关 | 不加载；主题分类交给中文内容安全 API |
+| `Toxicity` | 毒性分类 | 低（英文模型） | 关 | 不加载；如需英文场景可换 INT8 小模型 |
+| `Anonymize` | PII 匿名化 | 高 | 关（与现有 PII 冲突） | 关闭 |
+| `Deanonymize` | PII 还原 | 高 | 关 | 关闭 |
+| `Language` | 语种识别 | 高 | 开 | fastText `lid.176.ftz`（约 1MB）或 langdetect |
+
+补充：
+
+- 默认只加载 `PromptInjection` 一个 Transformer 模型，其余扫描器均为规则或极小模型。
+- 不加载 `Toxicity` / `BanTopics` 的大模型；中文语义分类由供应商 API 承担，避免“模型很大但中文效果差”。
+- `PromptInjection` 的长文本按 256 token 窗口、32 token 重叠切分，单次最多 8 个窗口，避免超长输入拖垮延迟。
 
 要求：
 
@@ -364,11 +436,94 @@ LLM Guard（Protect AI 开源）适合做“语言无关”和“注入类”检
 
 熔断：连续 5 次失败后打开 30 秒，期间只走本地规则，状态在 capabilities 中标记 degraded。
 
+### 7.7 轻量级模型策略（standard 档位）
+
+> 2C4G 的 `lite` 档位不启用本节任何模型，只运行本地规则；本节面向 4C8G 及以上的 `standard` 档位。
+
+目标：在约 2 vCPU / 1 GiB 的检测实例内完成“规则 + 注入模型”的检测，不依赖 GPU，不引入大模型常驻内存。
+
+#### 模型选型
+
+| 用途 | 选型 | 体积 | 说明 |
+|---|---|---|---|
+| 提示注入 | `ProtectAI/deberta-v3-small-prompt-injection-v2` ONNX INT8 | 约 150MB | 官方 base 版约 704MB fp32；small + INT8 约为其 1/4 |
+| 语种识别 | fastText `lid.176.ftz` | 约 1MB | 只用于按语言选择阈值，不参与分类 |
+| 中文色情/暴力/政治/违禁 | 供应商 API | 0 | 不落本地模型 |
+| 隐藏字符、密钥、正则 | 规则 | 0 | 无模型 |
+
+不建议：
+
+- `deberta-v3-base-prompt-injection-v2` 的 fp32 版本（约 704MB）。
+- `Toxicity` 默认模型（英文，中文效果有限，且常驻内存高）。
+- `BanTopics` 的零样本 NLI 模型（体积大、延迟高，中文需要额外多语言模型）。
+
+#### 运行时配置
+
+- ONNX Runtime CPU：`intra_op_num_threads=1`、`inter_op_num_threads=1`，避免与业务线程争抢。
+- `OMP_NUM_THREADS=1`、`TOKENIZERS_PARALLELISM=false`。
+- `max_length=256`，batch size 1–4；长文本按窗口切分，不把整段 32K 输入塞进模型。
+- 进程模型：单进程 `workers=1`，用有界线程池并发（默认 4），避免多 worker 重复加载模型。
+- 启动时用固定样例预热，`/readyz` 在预热完成后返回 200。
+
+#### 量化与精度
+
+- 默认使用动态 INT8 量化；上线前必须在第 19.3 节的对抗语料上对比 FP32 与 INT8 的召回率。
+- 若 INT8 导致召回率下降超过 2 个百分点，回退 FP32 并接受约 550MB 内存，或保持规则优先策略。
+- 量化产物随镜像发布，不在运行时量化。
+
+#### 资源与降级
+
+| 项目 | 预算 |
+|---|---|
+| 模型文件 | 约 150MB |
+| 进程 RSS | 约 500–700MB |
+| 冷启动 | < 15s（模型预热） |
+| 单窗口推理 | 10–30ms（2 vCPU） |
+
+降级阶梯：
+
+1. 模型加载失败：只启用规则与供应商 API，`/readyz` 返回 200，但 `driver=rules`、`degraded=true`。
+2. 单次推理超时：跳过该窗口，记录 `guardrail.error`，继续其余窗口。
+3. 连续失败：打开熔断，30 秒内只走规则，capabilities 标记 degraded。
+
+#### 可替换性
+
+模型名、路径、线程数、窗口大小全部通过配置注入（见 10.3），不写死在代码里，便于后续替换为更小或更适配中文的模型。
+
+### 7.8 local / lite 档位：纯 Go 规则实现
+
+`lite` 档位不部署 guardrail service，规则直接编译进 `llm-gateway` 与 agent-hub，零外部调用。
+
+| 能力 | 实现 |
+|---|---|
+| 文本归一化 | NFKC、全角转半角、大小写折叠、去零宽/格式字符、同形字映射 |
+| 分类词表 | Aho-Corasick，多词表按分类加载，支持中英文 |
+| 提示注入 | 正则模式集：忽略指令、角色覆盖、系统提示窃取、工具滥用 |
+| 隐藏字符 | 零宽、双向控制符、异常 Unicode 区段 |
+| 密钥泄露 | 常见 token 前缀 + 高熵字符串 |
+| 输出复检 | 与输入共用规则，按句边界扫描 |
+
+约束：
+
+- 词表与正则放在策略文件，支持热加载；修改不需要重新编译。
+- 词表规模控制在 1 万条以内，启动时构建自动机，常驻内存约 10–30MB。
+- 单次 1KB 文本匹配 < 1ms。
+- 不做语义分类；色情、暴力、政治的语义漏判由云 API 自带过滤兜底，或由 `standard` 档位补齐。
+- 规则命中默认 `observe`，稳定后再切 `enforce`。
+
+误报控制：
+
+- 支持 allowlist 与上下文白名单（例如“政治学”“病理”等术语）。
+- 输出方向的 `mask` 只替换命中片段，不整段拒答。
+- 词表更新必须跑第 19.3 节的良性语料，误报率超过阈值不允许发布。
+
 ---
 
 ## 8. 执行点设计
 
 ### 8.1 llm-gateway（核心）
+
+`lite` 档位下，本节中的 `guardrail.Check` 由内嵌规则引擎同步执行，不发起网络调用；`standard` / `enterprise` 档位才调用外部 PDP。
 
 #### 8.1.1 请求文本抽取
 
@@ -479,6 +634,8 @@ func (s *streamGuard) Flush() (emit string, blocked bool)
 
 #### 8.3.1 输入检查
 
+`lite` 档位由 agent-hub 内的规则引擎执行同一份策略，无网络调用；`standard` 及以上调用 guardrail service。
+
 在 `chat()` 与 `_chat_stream_impl()` 的检索之前：
 
 ```python
@@ -535,6 +692,8 @@ if verdict.action in ("block", "review"):
 ## 9. API 契约
 
 ### 9.1 Guardrail Service
+
+本节仅适用于 `standard` / `enterprise` 档位。`lite` 档位没有该服务，规则在进程内执行，不暴露此接口。
 
 #### `POST /v1/scan`
 
@@ -649,7 +808,8 @@ data: [DONE]
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `GUARDRAIL_SCAN_URL` | 空 | 检测服务地址，空则关闭门禁 |
+| `GUARDRAIL_SCAN_URL` | 空 | 检测服务地址；空表示只跑 Go 本地规则（`local` / `lite`），不是关闭 |
+| `GUARDRAIL_POLICY_FILE` | `/etc/nexusflow/guardrail/policy.json` | 本地规则、分类与 allowlist 策略 |
 | `GUARDRAIL_SERVICE_TOKEN` | 空 | 内部服务令牌 |
 | `GUARDRAIL_MODE` | `observe` | `off / observe / enforce` |
 | `GUARDRAIL_TIMEOUT` | `1200ms` | 单次扫描总超时 |
@@ -665,13 +825,16 @@ data: [DONE]
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `RAG_GUARDRAIL_URL` | 空 | 检测服务地址 |
+| `RAG_GUARDRAIL_URL` | 空 | 检测服务地址；空表示使用 agent-hub 本地规则 |
+| `RAG_GUARDRAIL_POLICY_FILE` | `/etc/nexusflow/guardrail/policy.json` | 与网关共享同一份策略 |
 | `RAG_GUARDRAIL_TOKEN` | 空 | 内部服务令牌 |
 | `RAG_GUARDRAIL_MODE` | `observe` | 与网关保持一致 |
 | `RAG_GUARDRAIL_TIMEOUT` | `1200ms` | 扫描超时 |
 | `RAG_GUARDRAIL_FAIL_MODE` | `open` | 失败策略 |
 
 ### 10.3 guardrail service
+
+以下配置仅在 `standard` / `enterprise` 档位部署 guardrail service 时生效；`lite` 档位不需要该服务。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -683,6 +846,12 @@ data: [DONE]
 | `GUARDRAIL_VENDOR_ENDPOINT` | 空 | 供应商地址 |
 | `GUARDRAIL_VENDOR_KEY` | 空 | 供应商凭证 |
 | `GUARDRAIL_VENDOR_TIMEOUT` | `800ms` | 供应商超时 |
+| `GUARDRAIL_PI_MODEL` | `ProtectAI/deberta-v3-small-prompt-injection-v2` | 注入模型（ONNX） |
+| `GUARDRAIL_PI_MAX_LENGTH` | `256` | 单窗口 token 上限 |
+| `GUARDRAIL_PI_WINDOW_OVERLAP` | `32` | 长文本窗口重叠 |
+| `GUARDRAIL_PI_MAX_WINDOWS` | `8` | 单次扫描最多窗口数 |
+| `GUARDRAIL_ONNX_THREADS` | `1` | ONNX 推理线程数 |
+| `GUARDRAIL_MODEL_DIR` | `/etc/nexusflow/guardrail/models` | 模型目录 |
 | `GUARDRAIL_CACHE_SIZE` | `100000` | 本地缓存条数 |
 | `GUARDRAIL_EVENT_RETENTION_DAYS` | `90` | 事件保留天数 |
 
@@ -690,7 +859,9 @@ data: [DONE]
 
 - 启动时校验策略 JSON：分类必须属于已知目录，阈值 0–1，动作合法。
 - 校验失败拒绝启动，并输出具体字段路径。
-- `GUARDRAIL_MODE=enforce` 且 `GUARDRAIL_SCAN_URL` 为空时拒绝启动，避免“以为开了实际没开”。
+- `GUARDRAIL_SCAN_URL` 为空表示本地规则模式（`local` / `lite`），允许启动。
+- 若 `GUARDRAIL_SCAN_URL` 为空却配置了 `GUARDRAIL_VENDOR_PROVIDER`，拒绝启动，避免“以为接入了供应商实际没有 PDP”。
+- `GUARDRAIL_MODE=enforce` 但策略文件缺失时拒绝启动。
 
 ---
 
@@ -744,6 +915,7 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
 - 不存原文，只存 SHA-256 与字符数。
 - 事件写入异步化，不阻塞扫描响应。
 - 生产环境按月分区，保留 90 天，超期由定时任务清理。
+- `local` / `lite` 档位没有 guardrail service：`llm-gateway` 输出结构化日志；若配置 `GUARDRAIL_DATABASE_URL`，则异步直写 `guardrail_events`，否则只保留日志与指标。
 
 ### 11.3 与现有审计的关系
 
@@ -784,6 +956,7 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
 
 补充：
 
+- `local` / `lite` 档位没有外部检测依赖，表中“检测服务不可达/超时”两行不适用；规则引擎在进程内执行，不会超时。
 - fail-closed 下返回 503 而不是 400，避免误导客户端以为内容违规。
 - 所有降级都必须在 capabilities 中体现，否则会重新变成“静默降级黑盒”。
 
@@ -793,20 +966,37 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
 
 ### 14.1 延迟预算
 
-| 阶段 | P95 目标 |
-|---|---|
-| 归一化 + 本地规则 | < 5ms |
-| LLM Guard（`PromptInjection` + `InvisibleText`） | < 150ms |
-| 中文内容安全 API | < 250ms |
-| 整体输入扫描 | < 300ms |
-| 整体输出扫描（按段） | < 200ms / 段 |
+| 阶段 | 档位 | P95 目标 |
+|---|---|---|
+| 归一化 + 本地规则（1KB） | lite / 全部 | < 3ms |
+| 注入模型（small INT8，1–2 个窗口） | standard | < 80ms |
+| 中文内容安全 API | enterprise | < 250ms |
+| 整体输入扫描 | lite | < 5ms |
+| 整体输入扫描 | standard | < 200ms |
+| 整体输出扫描（按段） | lite | < 5ms / 段 |
+| 整体输出扫描（按段） | standard | < 200ms / 段 |
+
+长输入（8 个窗口）按 8 × 30ms 估算，注入检测约 240ms；此时允许只扫描前 4 个窗口并对其余部分走规则，审计中标记 `truncated=true`。`lite` 档位没有模型，不受此限制。
 
 ### 14.2 容量
 
-- 单实例 guardrail：2 vCPU / 3 GiB，支持 50 QPS 输入扫描。
-- LLM Guard 模型按需选择：只启用 `PromptInjection` 时内存约 1.5 GiB。
-- 中文内容安全走外部 API，不占本地内存。
+`local` / `lite`（本地单机；2C4G 为备选）：
+
+- 规则引擎内嵌 `llm-gateway`，增量 RSS 30–50MB，空闲 CPU 接近 0。
+- 1KB 文本规则扫描 < 1ms；单机可随主服务承载 50 QPS。
+- 不加载模型，不调用外部 API，不新增常驻服务。
+
+`standard`（4C8G 起）：
+
+- 单实例 guardrail：2 vCPU / 1 GiB，支持约 50 QPS 的短文本扫描。
+- 常驻内存：ONNX Runtime + small INT8 模型约 500–700MB。
 - 事件写入批量提交，每 100 条或 1 秒 flush。
+- 长文本占比高时按 CPU 触发 HPA，副本数不超过 4。
+
+`enterprise`：
+
+- 中文内容安全走外部 API，不占本地内存，但受供应商配额与出网带宽约束。
+- 需要评估数据出网合规。
 
 ### 14.3 降本
 
@@ -819,8 +1009,8 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
 
 ## 15. 安全与合规
 
-1. **网络**：模型供应商出口只允许 `llm-gateway` 访问（K8s NetworkPolicy / 安全组）。这是“无旁路”的最终保证。
-2. **鉴权**：guardrail service 只接受携带 `x-service-token` 的内部调用；不暴露公网。
+1. **网络**：模型出口只允许 `llm-gateway`（LLM）、`processing-worker`（MinerU）、`llamaindex`（embedding/rerank）、`query-service`（rerank）、agent-hub（memory embedding）访问；其余组件无公网出口。这是“无旁路”的最终保证。
+2. **鉴权**：`standard` / `enterprise` 的 guardrail service 只接受携带 `x-service-token` 的内部调用，不暴露公网；`lite` 不适用。
 3. **数据**：不存原文；日志中只记录哈希与长度；拒答文案不回显命中词。
 4. **凭证**：供应商密钥通过 Secret 注入；轮换不影响运行。
 5. **权限**：策略查看 `guardrail:read`，策略修改 `guardrail:write`，仅管理员默认拥有。
@@ -893,8 +1083,9 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
 }
 ```
 
-- `driver`：`off | rules | llm-guard | llm-guard+vendor`。
-- `degraded=true`：模式为 `off`、服务不可用、或最近 1 分钟有超时。
+- `driver`：`off | rules-local | llm-guard | llm-guard+vendor`。
+- `lite` 档位报告 `rules-local`；`standard` 报告 `llm-guard`；启用供应商后报告 `llm-guard+vendor`。
+- `degraded=true`：模式为 `off`、检测服务不可用、最近 1 分钟有超时，或模型加载失败退回规则。
 - 网关每 15 秒后台探测 `/readyz`，capabilities 读取缓存结果。
 
 ---
@@ -929,7 +1120,28 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
 
 ## 18. 部署
 
-### 18.1 docker-compose
+### 18.1 本地单机（默认）
+
+默认不新增服务，只给 `llm-gateway` 与 agent-hub 增加配置：
+
+```yaml
+      GUARDRAIL_MODE: ${GUARDRAIL_MODE:-observe}
+      GUARDRAIL_POLICY_FILE: /etc/nexusflow/guardrail/policy.json
+      GUARDRAIL_SCAN_URL: ""   # 需要 LLM Guard 侧车时填 http://guardrail:8009
+```
+
+建议：
+
+- 默认只启用 Go 规则；需要注入模型时再启用 guardrail service（`standard`）。
+- MinerU、embedding、rerank 可云可本地，按 `.env` 切换；本地模型需要额外内存或 GPU。
+- agent-hub 使用单进程多角色，不拆 intent / summary / memory 容器。
+- RabbitMQ 可用内存队列（`QUEUE_DRIVER=memory`）以减少本地依赖。
+- 单文件上传上限按本机磁盘与网络调整，云 MinerU 场景建议 20MB。
+- 使用 docker compose 启动；本地开发环境不建议运行 K8s。
+- 策略文件挂载为只读，更新后热加载或重启 `llm-gateway`。
+- 若后续要回到 2C4G 精简档位，参考 3.4 并关闭所有本地模型。
+
+### 18.2 standard / enterprise（4C8G 以上）
 
 新增服务：
 
@@ -946,6 +1158,7 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
       GUARDRAIL_VENDOR_KEY: ${GUARDRAIL_VENDOR_KEY:-}
     volumes:
       - ./guardrail/policy.json:/etc/nexusflow/guardrail/policy.json:ro
+      - ./guardrail/models:/etc/nexusflow/guardrail/models:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8009/healthz"]
       interval: 10s
@@ -963,19 +1176,20 @@ CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
       GUARDRAIL_MODE: ${GUARDRAIL_MODE:-observe}
 ```
 
-### 18.2 K8s
+### 18.3 K8s（8C16G 以上）
 
 - `Deployment`：`guardrail`，副本 2，`startupProbe` 等待模型预热（`failureThreshold: 30`，`periodSeconds: 3`）。
 - `readinessProbe`：`/readyz`。
 - `livenessProbe`：`/healthz`。
-- 资源：request `1 CPU / 1.5Gi`，limit `2 CPU / 3Gi`。
+- 资源：request `500m CPU / 512Mi`，limit `2 CPU / 1Gi`；模型为 small INT8 时约 500–700MB RSS。
 - `NetworkPolicy`：入站仅允许 `llm-gateway`、`agent-hub`、`gateway` 的 8009 端口。
 - 模型出站策略：仅 `llm-gateway` 可访问供应商域名。
 
-### 18.3 配置模板
+### 18.4 配置模板
 
-- `.env.example` 与 `.env.production.example` 增加 `GUARDRAIL_*` 分组，并注明生产必须设置 `GUARDRAIL_MODE=enforce`、`GUARDRAIL_SERVICE_TOKEN`、供应商凭证。
-- `docs/deployment.md` 增加“内容门禁”章节：拓扑、探针、资源、故障排查。
+- `.env.example` 增加本地默认值：`GUARDRAIL_MODE=observe`、`GUARDRAIL_SCAN_URL` 留空。
+- `.env.production.example` 增加 `GUARDRAIL_*` 分组：`standard` 注明模型目录与资源，`enterprise` 才需要供应商凭证。
+- `docs/deployment.md` 增加“内容门禁”章节：本地单机与 2C4G 备选拓扑、探针、资源、故障排查。
 
 ---
 
@@ -1000,9 +1214,10 @@ Python：
 
 ### 19.2 集成测试
 
-- 假 guardrail 服务：验证网关输入、输出、流式三条路径。
+- 假 guardrail 服务：验证网关输入、输出、流式三条路径（standard）。
 - 假上游模型：返回固定 SSE，验证窗口与终止。
-- agent-hub → 假 guardrail → 假模型：验证拒答不重试、不落库。
+- agent-hub → 假 guardrail → 假模型：验证拒答不重试、不落库（standard）。
+- lite 档位：无 guardrail 服务，验证规则命中、allowlist、策略热加载。
 - OpenAI 兼容端点：验证错误结构与 HTTP 状态。
 
 ### 19.3 对抗语料
@@ -1021,6 +1236,8 @@ Python：
 - 上游模型中途断开。
 - 50 RPS 压测，记录 P50/P95/P99。
 - 长文本 32K 输入与 4K 输出。
+- 模型足迹：启动后 RSS、冷启动时间、单窗口延迟。
+- 量化回归：FP32 与 INT8 在同一对抗语料上的召回率差异不超过 2 个百分点。
 
 ### 19.5 验收清单
 
@@ -1030,6 +1247,7 @@ Python：
 - [ ] 对抗语料指标达标。
 - [ ] 流式测试无违规片段泄露。
 - [ ] 检测服务不可用时行为符合配置。
+- [ ] 本地单机 compose 完成冒烟，`llm-gateway` 增量 RSS < 50MB。
 - [ ] capabilities 准确反映门禁状态。
 - [ ] 文档与配置模板同步更新。
 
@@ -1037,23 +1255,23 @@ Python：
 
 ## 20. 交付计划
 
-### P0：地基（不改变线上行为）
+### P0：本地地基（不改变线上行为）
 
-- guardrail service MVP：本地规则 + 策略加载 + `/v1/scan` + 事件表。
-- `llm-gateway` 接入 `guardrail` 客户端，默认 `observe`。
-- 指标、日志、capabilities。
-- 配置模板与部署文件。
+- Go 规则引擎内嵌 `llm-gateway` 与 agent-hub：归一化、词表、注入正则、隐藏字符、密钥、流式持有窗口。
+- 策略文件加载与热更新；事件写结构化日志与可选 Postgres。
+- 输入/输出错误契约、指标、capabilities。
+- 配置模板与本地部署文件。
 
-出口条件：observe 模式稳定运行，事件可查询，回滚只需设 `GUARDRAIL_MODE=off`。
+出口条件：本地单机 compose 稳定运行；observe 日志可查；回滚只需设 `GUARDRAIL_MODE=off`。
 
-### P1：输入强制
+### P1：lite 输入强制
 
-- LLM Guard 侧车与中文内容安全 scanner。
-- `/v1/openai/*`、intent/summary/memory、workflow 的输入强制。
-- agent-hub RAG 输入检查与拒答。
+- `/v1/openai/*`、intent/summary/memory、workflow 的输入规则强制。
+- agent-hub RAG 输入规则检查与拒答。
+- 云 API 自带过滤的错误码与 `finish_reason` 归一化。
 - 网关错误契约与 Python 映射。
 
-出口条件：误报率达标；输入拦截不触发重试；OpenAI 端点行为一致。
+出口条件：误报率达标；输入拦截不触发重试；OpenAI 端点行为一致；不新增外部调用。
 
 ### P2：输出与流式
 
@@ -1062,16 +1280,24 @@ Python：
 - agent-hub 流式映射、前端拒答卡片、轨迹事件。
 - 工具输出检查。
 
-出口条件：对抗语料无泄露；流式中断可恢复；p95 延迟达标。
+出口条件：对抗语料无泄露；流式中断可恢复；`local` / `lite` 延迟达标。
 
-### P3：策略运营
+### P3：策略运营（本地已落地，无新增服务）
 
-- 租户策略表与优先级。
-- 策略管理页、dry-run、版本与回滚。
-- 内容安全事件页与统计。
-- 告警规则。
+- 租户策略表与优先级：`guardrail_policies`，空表继承文件策略，缓存 30 秒。
+- 策略管理接口：`GET/PUT/DELETE /v1/guardrail/policy`、`POST /v1/guardrail/scan` 干跑。
+- 事件落库：`guardrail_events` 只存哈希与长度，提供列表与 7 天统计接口。
+- 控制台 `/guardrail` 页面：策略编辑、模式切换、恢复继承、干跑、事件与分类统计。
+- 权限：`guardrail:read` / `guardrail:write`，管理员默认全部，编辑者只读。
+- 说明：本地只用 PostgreSQL，不新增 Python 服务、不加载模型、不接厂商 API。
 
-出口条件：策略变更可审计、可回滚；运营可自助调阈值。
+### P3+：standard / enterprise 增强（需额外资源，暂缓）
+
+- guardrail service 侧车与 LLM Guard small INT8 注入模型。
+- 中文内容安全 API 与按量计费评估。
+- 告警规则、人工复审工作台与供应商双活。
+
+出口条件：模型或供应商增强可按租户单独开启；关闭后自动回到本地规则行为；策略变更可审计、可回滚。
 
 ### P4：扩展
 
@@ -1095,6 +1321,8 @@ Python：
 | 策略膨胀 | 难以维护 | 版本化、校验、dry-run、四眼发布 |
 | LLM Guard 中文弱 | 漏判 | 中文供应商为主、LLM Guard 只做注入与隐蔽字符 |
 | 与 PII 冲突 | 双重脱敏 | 关闭 LLM Guard 的 Anonymize，保持单一 PII 实现 |
+| 2C4G 资源不足（备选档位） | OOM、CPU 争抢 | 默认走本地单机；如启用 2C4G 则关闭全部本地模型 |
+| 全本地无云过滤 | 语义漏判 | 明确能力边界；用规则 + 可选 `standard` 档位补齐；不承诺语义级覆盖 |
 
 ---
 
@@ -1107,6 +1335,9 @@ Python：
 5. 是否允许租户完全关闭门禁？（建议不允许）
 6. 输出 `mask` 的占位符是否需要保留原文长度？
 7. 拒答文案是否需要多语言？
+8. 本地默认是否保持云 API（LLM / MinerU / embedding / rerank），还是逐步替换为本地服务？
+9. 是否需要支持完全离线（air-gapped）？若需要，本地 LLM / MinerU 的硬件与模型选型是什么？
+10. 云 API 模式下，是否接受“语义过滤由供应商兜底、平台只做规则与审计”的能力边界？
 
 ---
 
@@ -1116,14 +1347,14 @@ Python：
 
 | 文件 | 变更 |
 |---|---|
-| `backend/internal/llmgateway/guardrail.go` | 新增：检测客户端、缓存、熔断 |
+| `backend/internal/llmgateway/guardrail.go` | 新增：本地规则引擎 + 可选检测客户端、缓存、熔断 |
 | `backend/internal/llmgateway/stream_guard.go` | 新增：持有窗口 |
 | `backend/internal/llmgateway/gateway.go` | 输入/输出接入 |
 | `backend/cmd/llm-gateway/main.go` | 接线配置 |
 | `backend/internal/config/config.go` | 新增配置字段 |
 | `backend/internal/gateway/system.go` | capabilities 增加 guardrail |
 | `backend/internal/gateway/rag.go` | 可选入口快检、透传 surface |
-| `services/guardrail/` | 新增：FastAPI 服务、scanner、策略、测试 |
+| `services/guardrail/` | 新增（standard/enterprise）：FastAPI 服务、scanner、策略、测试 |
 | `services/agent-hub/src/nexusflow_agents/core/guardrail.py` | 新增：客户端 |
 | `services/agent-hub/.../rag/services/chat.py` | 输入检查、拒答、轨迹 |
 | `services/agent-hub/.../rag/services/llm.py` | `finish_reason` 映射 |
@@ -1142,7 +1373,7 @@ Python：
 | 术语 | 含义 |
 |---|---|
 | PEP | Policy Enforcement Point，执行点，本项目为 `llm-gateway` |
-| PDP | Policy Decision Point，决策点，本项目为 guardrail service |
+| PDP | Policy Decision Point，决策点；`standard` / `enterprise` 为 guardrail service，`lite` 为进程内规则引擎 |
 | 持有窗口 | 流式输出先缓存一段再检查，避免跨 chunk 逃逸 |
 | 间接注入 | 检索文档中携带指令，诱导模型越权 |
 | 拒答 | 统一的安全回复，不暴露命中细节 |
@@ -1150,7 +1381,9 @@ Python：
 ### C. 最小上线顺序（建议）
 
 ```
-P0 → 观察一周 → 校准阈值 → P1 灰度 10% → 全量 → P2 → 观察 → 全量 → P3
+P0 → 观察一周 → 校准阈值 → P1 灰度 10% → 全量 → P2 → 观察 → 全量 → [需要时] P3
 ```
+
+本地单机（`local` / `lite`）完成 P0–P3 即可交付；P3+ 只在需要模型或厂商增强时执行。
 
 每一步都必须保留 `GUARDRAIL_MODE=off` 的回滚开关，并在变更记录中写明回滚步骤。

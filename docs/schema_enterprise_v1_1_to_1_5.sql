@@ -370,3 +370,40 @@ CREATE TABLE IF NOT EXISTS rag_graph_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_rag_graph_snapshots_updated
     ON rag_graph_snapshots (updated_at);
+
+-- 16. LLM 内容门禁：租户策略覆盖（空表时继承 GUARDRAIL_POLICY_FILE）
+CREATE TABLE IF NOT EXISTS guardrail_policies (
+    tenant_id  VARCHAR(64) PRIMARY KEY,
+    mode       VARCHAR(16) NOT NULL DEFAULT 'observe',
+    policy     JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    version    VARCHAR(64) NOT NULL DEFAULT '',
+    updated_by VARCHAR(64) NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 17. LLM 内容门禁：判定事件（仅存哈希与长度，不落原文）
+CREATE TABLE IF NOT EXISTS guardrail_events (
+    id             BIGSERIAL PRIMARY KEY,
+    ts             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    tenant_id      VARCHAR(64) NOT NULL DEFAULT 'default',
+    trace_id       VARCHAR(64) NOT NULL DEFAULT '',
+    direction      VARCHAR(8)  NOT NULL,
+    surface        VARCHAR(32) NOT NULL,
+    mode           VARCHAR(16) NOT NULL,
+    action         VARCHAR(16) NOT NULL,
+    categories     JSONB       NOT NULL DEFAULT '[]'::jsonb,
+    max_score      REAL        NOT NULL DEFAULT 0,
+    detector       VARCHAR(64) NOT NULL DEFAULT '',
+    latency_ms     INT         NOT NULL DEFAULT 0,
+    text_hash      CHAR(64)    NOT NULL DEFAULT '',
+    text_chars     INT         NOT NULL DEFAULT 0,
+    truncated      BOOLEAN     NOT NULL DEFAULT FALSE,
+    degraded       BOOLEAN     NOT NULL DEFAULT FALSE,
+    policy_version VARCHAR(64) NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_guardrail_events_tenant_ts
+    ON guardrail_events (tenant_id, ts DESC);
+
+CREATE INDEX IF NOT EXISTS idx_guardrail_events_action_ts
+    ON guardrail_events (action, ts DESC);

@@ -145,6 +145,7 @@ export default function Layout() {
     ...(hasPermission("kb:write") ? [{ to: "/connectors", label: "数据连接器" }] : []),
     ...(hasPermission("workflow:run") ? [{ to: "/approvals", label: "审批中心" }] : []),
     ...(hasPermission("trace:read") ? [{ to: "/audit", label: "审计日志" }] : []),
+    ...(hasPermission("guardrail:read") ? [{ to: "/guardrail", label: "内容门禁" }] : []),
     ...(hasPermission("user:read")
       ? [
           { to: "/subagents", label: "SubAgent 管理" },

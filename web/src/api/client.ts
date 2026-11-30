@@ -17,6 +17,10 @@ import type {
   CreateWebhookResponse,
   Dag,
   FeedbackEntry,
+  GuardrailEvent,
+  GuardrailPolicyResponse,
+  GuardrailScanResult,
+  GuardrailStats,
   IntentInfo,
   JwtClaims,
   KnowledgeBase,
@@ -737,6 +741,56 @@ export async function getUsage(): Promise<UsageResponse> {
 
 export async function getSystemCapabilities(): Promise<SystemCapabilities> {
   return request<SystemCapabilities>(`${GATEWAY_BASE}/v1/system/capabilities`);
+}
+
+// ---------- Guardrail ----------
+
+export async function getGuardrailPolicy(): Promise<GuardrailPolicyResponse> {
+  return request<GuardrailPolicyResponse>(`${GATEWAY_BASE}/v1/guardrail/policy`);
+}
+
+export async function updateGuardrailPolicy(input: {
+  mode: string;
+  policy: unknown;
+  version?: string;
+}): Promise<GuardrailPolicyResponse> {
+  return request<GuardrailPolicyResponse>(`${GATEWAY_BASE}/v1/guardrail/policy`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteGuardrailPolicy(): Promise<GuardrailPolicyResponse> {
+  return request<GuardrailPolicyResponse>(`${GATEWAY_BASE}/v1/guardrail/policy`, {
+    method: "DELETE",
+  });
+}
+
+export async function scanGuardrail(
+  text: string,
+  direction: "input" | "output" = "input",
+): Promise<GuardrailScanResult> {
+  return request<GuardrailScanResult>(`${GATEWAY_BASE}/v1/guardrail/scan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, direction }),
+  });
+}
+
+export async function listGuardrailEvents(
+  limit = 50,
+  action = "",
+): Promise<{ events: GuardrailEvent[] }> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (action) params.set("action", action);
+  return request<{ events: GuardrailEvent[] }>(
+    `${GATEWAY_BASE}/v1/guardrail/events?${params.toString()}`,
+  );
+}
+
+export async function getGuardrailStats(): Promise<GuardrailStats> {
+  return request<GuardrailStats>(`${GATEWAY_BASE}/v1/guardrail/stats`);
 }
 
 // ---------- Feedback review ----------

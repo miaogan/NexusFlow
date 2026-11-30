@@ -72,17 +72,41 @@ def test_generate_forwards_tenant_header_to_llm_router() -> None:
     )
 
     assert answer == "ok"
-    assert fake.kwargs == {"extra_headers": {"x-tenant-id": "tenant-a"}}
+    assert fake.kwargs == {
+        "extra_headers": {
+            "x-tenant-id": "tenant-a",
+            "x-nexusflow-surface": "rag",
+        }
+    }
 
 
-def test_generate_without_tenant_sends_no_headers() -> None:
+def test_generate_without_tenant_sends_only_surface_header() -> None:
     generator = AnswerGenerator(max_context_chars=100)
     fake = FakeLLM()
     generator._llm = fake
 
     generator.generate("q", [], [{"content": "ctx"}])
 
-    assert fake.kwargs == {}
+    assert fake.kwargs == {"extra_headers": {"x-nexusflow-surface": "rag"}}
+
+
+def test_generate_forwards_guardrail_scope_when_input_checked() -> None:
+    generator = AnswerGenerator(
+        max_context_chars=100, guardrail_token="svc", guardrail_checked=True
+    )
+    fake = FakeLLM()
+    generator._llm = fake
+
+    generator.generate("q", [], [{"content": "ctx"}], tenant_id="tenant-a")
+
+    assert fake.kwargs == {
+        "extra_headers": {
+            "x-tenant-id": "tenant-a",
+            "x-nexusflow-surface": "rag",
+            "x-nexusflow-guardrail": "input-checked",
+            "x-service-token": "svc",
+        }
+    }
 
 
 def test_generation_options_bind_sampling_params() -> None:
@@ -99,7 +123,7 @@ def test_generation_options_bind_sampling_params() -> None:
         reset_generation_options(token)
 
     assert fake.bound == {"temperature": 0.1, "max_tokens": 128}
-    assert fake.kwargs == {}
+    assert fake.kwargs == {"extra_headers": {"x-nexusflow-surface": "rag"}}
 
 
 def test_generation_options_append_system_prompt() -> None:

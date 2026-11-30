@@ -361,6 +361,7 @@ curl -s -X POST $GATEWAY/v1/connectors/<connector_id>/sync -H "Authorization: Be
 - “概览”展示任务数、存储/文件/问答配额使用情况；顶部「系统运行模式与健康自检」会列出解析、索引、对话模型、状态存储、队列与沙箱当前是真实驱动还是演示降级，存在降级项时以琥珀色提示。有 `workflow:run` 时还会显示最近工作流运行与待审批数量。
 - “反馈审阅”（`user:read`）按正/负反馈筛选评分记录，或只看含人工纠错的记录，展示问题、回答、纠错与引用片段，便于持续改进检索与生成。
 - “审计日志”可按 `tool.call`、`approval.*`、`pii.mask` 等动作与时间范围查询，支持 100/200/500 条、10 秒自动刷新与 CSV 导出。
+- “内容门禁”页可查看与编辑当前租户的策略、切换 `observe/enforce`、干跑一段文本并查看最近事件与分类统计。未配置 `GUARDRAIL_DATABASE_URL` 时策略页不可用，但规则仍按 `GUARDRAIL_POLICY_FILE` 执行。
 - Gateway `GET /metrics` 提供 Prometheus 指标；`extras` profile 可启动 Prometheus 与 Grafana：
 
 ```bash

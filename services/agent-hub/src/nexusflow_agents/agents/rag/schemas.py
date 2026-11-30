@@ -51,6 +51,7 @@ class ChatResponse(BaseModel):
     trace_id: str | None = None
     created_at: str
     usage: ChatUsage | None = None
+    blocked: bool = False
 
 
 class ConversationSummary(BaseModel):

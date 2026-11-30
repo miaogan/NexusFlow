@@ -37,6 +37,13 @@ from nexusflow_agents.agents.rag.services.store import (
 )
 from nexusflow_agents.agents.rag.services.summary import ConversationSummarizer, HttpSummarizer
 from nexusflow_agents.core.audit import get_audit
+from nexusflow_agents.core.guardrail import (
+    DEFAULT_REFUSAL,
+    ContentPolicyViolation,
+    GuardrailClient,
+    GuardrailVerdict,
+    is_content_policy_error,
+)
 from nexusflow_agents.core.pii import MaskSession, get_pii_shield
 from nexusflow_agents.core.registry import SUBAGENT_TOOL_PREFIX
 
@@ -312,6 +319,7 @@ class ChatService:
         corrections: CorrectedAnswerProvider | None = None,
         reasoning: ReasoningLoop | None = None,
         skills: SkillRouter | None = None,
+        guardrail: GuardrailClient | None = None,
     ) -> None:
         self._store = store
         self._graph = graph
@@ -330,6 +338,13 @@ class ChatService:
         self._reasoning = reasoning
         # Optional tenant-scoped skill router for custom SubAgents.
         self._skills = skills
+        # Optional guardrail client; empty URL disables the RAG-side check.
+        self._guardrail = guardrail or GuardrailClient(
+            settings.guardrail_url,
+            settings.guardrail_token,
+            settings.guardrail_timeout_seconds,
+            settings.guardrail_fail_mode,
+        )
 
     def _prepare_history(
         self, conv: dict[str, Any], tenant_id: str = ""
@@ -435,6 +450,77 @@ class ChatService:
                 {"role": "user", "content": message},
                 {"role": "assistant", "content": answer},
             ],
+        )
+
+    def _guardrail_input(
+        self,
+        message: str,
+        history: list[dict[str, str]],
+        tenant_id: str,
+        trace_id: str = "",
+    ) -> GuardrailVerdict | None:
+        text = message
+        if history:
+            recent = "\n".join(
+                str(item.get("content") or "") for item in history[-3:]
+            ).strip()
+            if recent:
+                text = f"{message}\n{recent}"
+        verdict = self._guardrail.check(text, "input", tenant_id, trace_id)
+        return verdict if verdict.blocked else None
+
+    def _audit_guardrail(
+        self,
+        direction: str,
+        verdict: GuardrailVerdict,
+        tenant_id: str,
+        user_id: str,
+        trace_id: str | None = None,
+    ) -> None:
+        try:
+            get_audit().record(
+                f"guardrail.{direction}_block",
+                tenant_id=tenant_id,
+                user_id=user_id,
+                trace_id=trace_id or "",
+                resource="chat",
+                risk="read",
+                decision=verdict.action,
+                status="blocked",
+                detail={
+                    "categories": verdict.categories,
+                    "policy_version": verdict.policy_version,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - auditing must not fail a turn
+            logger.warning("guardrail audit failed: %s", exc)
+
+    def _guardrail_refusal(
+        self,
+        conv: dict[str, Any] | None,
+        message: str,
+        tenant_id: str,
+        user_id: str,
+        trace_id: str | None = None,
+    ) -> ChatResponse:
+        refusal = DEFAULT_REFUSAL
+        self._audit_guardrail(
+            "output", GuardrailVerdict(action="block"), tenant_id, user_id, trace_id
+        )
+        if conv is not None:
+            self._store.append(conv["id"], "user", message, [])
+            msg = self._store.append(conv["id"], "assistant", refusal, [], None)
+        else:
+            msg = self._ephemeral_message("assistant", refusal)
+        return ChatResponse(
+            conversation_id=conv["id"] if conv is not None else "",
+            message_id=msg["id"],
+            answer=refusal,
+            citations=[],
+            trace_id=None,
+            created_at=msg["created_at"],
+            usage=None,
+            blocked=True,
         )
 
     def _pii_session(self) -> MaskSession:
@@ -726,6 +812,25 @@ class ChatService:
                     req.workflow_id or "",
                 )
             history, summary = self._prepare_history(conv, tenant_id)
+        blocked = self._guardrail_input(message, history, tenant_id)
+        if blocked is not None:
+            refusal = blocked.refusal or DEFAULT_REFUSAL
+            self._audit_guardrail("input", blocked, tenant_id, user_id)
+            if conv is not None:
+                self._store.append(conv["id"], "user", message, [])
+                msg = self._store.append(conv["id"], "assistant", refusal, [], None)
+            else:
+                msg = self._ephemeral_message("assistant", refusal)
+            return ChatResponse(
+                conversation_id=conv["id"] if conv is not None else "",
+                message_id=msg["id"],
+                answer=refusal,
+                citations=[],
+                trace_id=None,
+                created_at=msg["created_at"],
+                usage=None,
+                blocked=True,
+            )
         active_subagent = (
             str(conv.get("active_subagent") or "") if conv is not None else ""
         )
@@ -940,6 +1045,7 @@ class ChatService:
             trace_id=trace_id,
             created_at=msg["created_at"],
             usage=self._usage_payload(),
+            blocked=answer.strip() == DEFAULT_REFUSAL,
         )
 
     async def chat_stream(
@@ -1020,6 +1126,38 @@ class ChatService:
             history, summary = await run_in_threadpool(
                 self._prepare_history, conv, tenant_id
             )
+
+        blocked = self._guardrail_input(message, history, tenant_id)
+        if blocked is not None:
+            refusal = blocked.refusal or DEFAULT_REFUSAL
+            self._audit_guardrail("input", blocked, tenant_id, user_id)
+            if conv is not None:
+                await run_in_threadpool(
+                    self._store.append, conv["id"], "user", message, []
+                )
+                msg = await run_in_threadpool(
+                    self._store.append, conv["id"], "assistant", refusal, [], None
+                )
+            else:
+                msg = self._ephemeral_message("assistant", refusal)
+            yield {
+                "type": "error",
+                "code": "content_policy_violation",
+                "error": refusal,
+                "categories": blocked.categories,
+            }
+            yield {
+                "type": "done",
+                "blocked": True,
+                "conversation_id": conv["id"] if conv is not None else "",
+                "message_id": msg["id"],
+                "answer": refusal,
+                "citations": [],
+                "trace_id": None,
+                "created_at": msg["created_at"],
+                "usage": None,
+            }
+            return
 
         active_subagent = (
             str(conv.get("active_subagent") or "") if conv is not None else ""
@@ -1256,6 +1394,7 @@ class ChatService:
 
         answer = ""
         streamed = False
+        blocked = False
         reasoning_events: list[dict[str, Any]] = []
         if self._reasoning is not None and self._reasoning.enabled:
             try:
@@ -1293,6 +1432,22 @@ class ChatService:
                         continue
                     yield event
                 streamed = True
+            except ContentPolicyViolation:
+                answer = DEFAULT_REFUSAL
+                blocked = True
+                self._audit_guardrail(
+                    "output",
+                    GuardrailVerdict(action="block"),
+                    tenant_id,
+                    user_id,
+                    retrieved.get("trace_id"),
+                )
+                yield {
+                    "type": "error",
+                    "code": "content_policy_violation",
+                    "error": answer,
+                }
+                streamed = True
             except Exception:  # noqa: BLE001 - tool loop falls back to generate
                 answer = ""
 
@@ -1311,9 +1466,25 @@ class ChatService:
                     parts.append(piece)
                     yield {"type": "token", "content": piece}
             except Exception as exc:  # noqa: BLE001 - surface upstream LLM failures
-                yield {"type": "error", "error": f"generation failed: {exc}"}
-                return
-            answer = "".join(parts)
+                if is_content_policy_error(exc):
+                    answer = DEFAULT_REFUSAL
+                    blocked = True
+                    self._audit_guardrail(
+                        "output",
+                        GuardrailVerdict(action="block"),
+                        tenant_id,
+                        user_id,
+                        retrieved.get("trace_id"),
+                    )
+                    yield {
+                        "type": "error",
+                        "code": "content_policy_violation",
+                        "error": answer,
+                    }
+                else:
+                    yield {"type": "error", "error": f"generation failed: {exc}"}
+                    return
+            answer = answer or "".join(parts)
         answer = session.output(answer)
         self._audit_pii(session, tenant_id, user_id, retrieved.get("trace_id"))
         msg = await self._persist_reply(
@@ -1360,6 +1531,7 @@ class ChatService:
             "trace_id": retrieved.get("trace_id"),
             "created_at": msg["created_at"],
             "usage": self._usage_payload(),
+            "blocked": blocked or answer.strip() == DEFAULT_REFUSAL,
         }
 
     def list_conversations(

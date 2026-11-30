@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nexusflow/nexusflow/backend/internal/apikey"
 	"github.com/nexusflow/nexusflow/backend/internal/feedback"
+	"github.com/nexusflow/nexusflow/backend/internal/guardrailstore"
 	"github.com/nexusflow/nexusflow/backend/internal/identity"
 	"github.com/nexusflow/nexusflow/backend/internal/metering"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/metrics"
@@ -68,10 +69,11 @@ type Gateway struct {
 	metering metering.Store
 	quota    metering.Quota
 	// apiKeys authenticates external OpenAI-compatible callers.
-	apiKeys apikey.Store
-	// webhooks owns tenant subscriptions, delivery logs and event fan-out.
+	apiKeys      apikey.Store // webhooks owns tenant subscriptions, delivery logs and event fan-out.
 	webhooks     *webhook.Dispatcher
 	webhookToken string
+	// guardrail exposes tenant policies and audit events when a database is set.
+	guardrail *guardrailstore.Store
 }
 
 // Option configures a Gateway at construction time.
@@ -156,6 +158,15 @@ func WithAPIKeys(store apikey.Store) Option {
 	return func(g *Gateway) {
 		if store != nil {
 			g.apiKeys = store
+		}
+	}
+}
+
+// WithGuardrail enables tenant policy and event management endpoints.
+func WithGuardrail(store *guardrailstore.Store) Option {
+	return func(g *Gateway) {
+		if store != nil {
+			g.guardrail = store
 		}
 	}
 }
@@ -304,6 +315,14 @@ func (g *Gateway) Router() *gin.Engine {
 	v1.GET("/me", g.me)
 	// Runtime mode and degradation self-check for the console overview.
 	v1.GET("/system/capabilities", g.systemCapabilities)
+
+	// Guardrail policy operations and audit events (local rule engine).
+	v1.GET("/guardrail/policy", RequirePermission("guardrail:read"), g.getGuardrailPolicy)
+	v1.PUT("/guardrail/policy", RequirePermission("guardrail:write"), g.updateGuardrailPolicy)
+	v1.DELETE("/guardrail/policy", RequirePermission("guardrail:write"), g.deleteGuardrailPolicy)
+	v1.POST("/guardrail/scan", RequirePermission("guardrail:read"), g.scanGuardrailText)
+	v1.GET("/guardrail/events", RequirePermission("guardrail:read"), g.listGuardrailEvents)
+	v1.GET("/guardrail/stats", RequirePermission("guardrail:read"), g.guardrailStats)
 
 	// Tenant API keys for external integrations. The plaintext key is returned
 	// only once at issuance; listings expose the display prefix.

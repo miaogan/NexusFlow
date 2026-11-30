@@ -16,6 +16,7 @@ import ApiKeys from "./pages/ApiKeys";
 import Webhooks from "./pages/Webhooks";
 import Connectors from "./pages/Connectors";
 import Feedback from "./pages/Feedback";
+import Guardrail from "./pages/Guardrail";
 
 export default function App() {
   return (
@@ -30,6 +31,7 @@ export default function App() {
         <Route path="/workflow" element={<Workflow />} />
         <Route path="/approvals" element={<Approvals />} />
         <Route path="/audit" element={<Audit />} />
+        <Route path="/guardrail" element={<Guardrail />} />
         <Route path="/sandbox" element={<Sandbox />} />
         <Route path="/subagents" element={<SubAgents />} />
         <Route path="/users" element={<Users />} />

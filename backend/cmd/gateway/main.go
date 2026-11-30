@@ -13,6 +13,7 @@ import (
 	"github.com/nexusflow/nexusflow/backend/internal/connector"
 	"github.com/nexusflow/nexusflow/backend/internal/feedback"
 	"github.com/nexusflow/nexusflow/backend/internal/gateway"
+	"github.com/nexusflow/nexusflow/backend/internal/guardrailstore"
 	"github.com/nexusflow/nexusflow/backend/internal/metering"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/httpserver"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/log"
@@ -57,8 +58,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer webhookStore.Close()
-	webhooks := webhook.NewDispatcher(
-		webhookStore,
+	webhooks := webhook.NewDispatcher(webhookStore,
 		connector.NewCipher(cfg.WebhookEncryptionKey),
 		logger,
 		cfg.WebhookMaxAttempts,
@@ -68,6 +68,17 @@ func main() {
 			HostAllowlist: cfg.WebhookAllowedHosts,
 		},
 	)
+
+	var guardStore *guardrailstore.Store
+	if cfg.GuardrailDatabaseURL != "" {
+		store, storeErr := guardrailstore.Open(ctx, cfg.GuardrailDatabaseURL)
+		if storeErr != nil {
+			logger.Warn("guardrail store unavailable", "error", storeErr)
+		} else {
+			guardStore = store
+			defer guardStore.Close()
+		}
+	}
 
 	meterStore, err := metering.NewStore(cfg.MeteringDriver, cfg.RedisAddr)
 	if err != nil {
@@ -139,6 +150,7 @@ func main() {
 			MaxQueries:      cfg.QuotaMaxQueriesPerMonth,
 		}),
 		gateway.WithTokenBlacklist(blacklist),
+		gateway.WithGuardrail(guardStore),
 	)
 
 	srv := &http.Server{

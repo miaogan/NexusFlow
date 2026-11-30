@@ -66,6 +66,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   state_store: "状态存储",
   queue: "消息队列",
   sandbox: "代码沙箱",
+  guardrail: "内容门禁",
 };
 
 function quotaPercent(used: number, total: number): number {

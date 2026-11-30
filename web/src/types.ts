@@ -211,6 +211,8 @@ export interface ChatResponse {
   trace_id?: string;
   created_at: string;
   usage?: ChatUsage;
+  /** True when the turn was refused by the content guardrail. */
+  blocked?: boolean;
 }
 
 export interface ConversationSummary {
@@ -249,6 +251,8 @@ export interface ChatMessage {
   usage?: ChatUsage;
   /** Runtime trace events persisted by the backend for history replay. */
   trace_events?: TraceEvent[];
+  /** Live turns refused by the content guardrail. */
+  blocked?: boolean;
   created_at: string;
 }
 
@@ -365,6 +369,60 @@ export interface CapabilityItem {
 export interface SystemCapabilities {
   mode: string;
   components: Record<string, CapabilityItem>;
+}
+
+export interface GuardrailCategoryHit {
+  category: string;
+  score: number;
+  detector: string;
+}
+
+export interface GuardrailPolicyResponse {
+  tenant_id: string;
+  found: boolean;
+  mode: string;
+  policy?: unknown;
+  default_policy?: unknown;
+  version?: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface GuardrailEvent {
+  id: number;
+  ts: string;
+  tenant_id: string;
+  trace_id: string;
+  direction: string;
+  surface: string;
+  mode: string;
+  action: string;
+  categories: string[];
+  max_score: number;
+  detector: string;
+  latency_ms: number;
+  text_chars: number;
+  truncated: boolean;
+  degraded: boolean;
+  policy_version: string;
+}
+
+export interface GuardrailStats {
+  total: number;
+  allow: number;
+  block: number;
+  review: number;
+  mask: number;
+  by_category: Record<string, number>;
+}
+
+export interface GuardrailScanResult {
+  action: string;
+  mode: string;
+  categories: GuardrailCategoryHit[];
+  policy_version: string;
+  masked_text?: string;
+  truncated?: boolean;
 }
 
 export interface KnowledgeBasePermission {

@@ -64,6 +64,13 @@ class Settings(BaseSettings):
     pii_enabled: bool = False
     pii_restore_output: bool = False
 
+    # Guardrail at the LLM boundary. Empty URL disables the RAG-side input
+    # check; the gateway still applies its own rules to the model output.
+    guardrail_url: str = ""
+    guardrail_token: str = ""
+    guardrail_timeout_seconds: float = 1.2
+    guardrail_fail_mode: str = "open"
+
     # Historical human corrections matched before retrieval (gateway
     # /v1/corrected-answers). Lookup failure -> chat proceeds without them.
     corrected_timeout_seconds: float = 5.0

@@ -756,6 +756,7 @@ export default function Chat() {
                     citations: res.citations,
                     trace_id: res.trace_id,
                     intent: intentLabel,
+                    blocked: res.blocked,
                     created_at: res.created_at,
                   }
                 : m,
@@ -1150,14 +1151,23 @@ export default function Chat() {
                       )}
 
                       {isAssistant ? (
-                        <div className="whitespace-pre-wrap">
-                          {renderInlineCitations(msg.content, msg.citations, (index) =>
-                            focusSource(msg, index),
-                          )}
-                          {showLive && !msg.content && (
-                            <span className="text-slate-500">正在生成…</span>
-                          )}
-                        </div>
+                        msg.blocked ? (
+                          <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-[11px] text-amber-200">
+                            <p className="font-medium">该内容不符合平台内容规范</p>
+                            <p className="mt-1 text-amber-200/70">
+                              已拦截本次回答，请调整问题后重试。
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="whitespace-pre-wrap">
+                            {renderInlineCitations(msg.content, msg.citations, (index) =>
+                              focusSource(msg, index),
+                            )}
+                            {showLive && !msg.content && (
+                              <span className="text-slate-500">正在生成…</span>
+                            )}
+                          </div>
+                        )
                       ) : (
                         <div className="whitespace-pre-wrap">{msg.content}</div>
                       )}

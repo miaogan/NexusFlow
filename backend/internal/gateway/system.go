@@ -61,6 +61,24 @@ func buildCapabilities() gin.H {
 		sandboxItem.Driver = "opensandbox"
 		sandboxItem.Detail = strings.TrimSpace(os.Getenv("OPENSANDBOX_URL"))
 	}
+	guardMode := strings.ToLower(strings.TrimSpace(os.Getenv("GUARDRAIL_MODE")))
+	if guardMode == "" {
+		guardMode = "observe"
+	}
+	guardURL := strings.TrimSpace(os.Getenv("GUARDRAIL_SCAN_URL"))
+	guardPolicy := strings.TrimSpace(os.Getenv("GUARDRAIL_POLICY_FILE"))
+	guard := capabilityItem{Driver: "rules-local", Detail: guardPolicy}
+	if guardURL != "" {
+		guard.Driver = "llm-guard"
+		if vendor := strings.ToLower(strings.TrimSpace(os.Getenv("GUARDRAIL_VENDOR_PROVIDER"))); vendor != "" && vendor != "none" {
+			guard.Driver = "llm-guard+" + vendor
+		}
+		guard.Detail = guardURL
+	}
+	if guardMode == "off" {
+		guard.Driver = "off"
+		guard.Degraded = true
+	}
 
 	return gin.H{
 		"mode": deploymentMode(),
@@ -71,6 +89,7 @@ func buildCapabilities() gin.H {
 			"state_store":  stateItem,
 			"queue":        queueItem,
 			"sandbox":      sandboxItem,
+			"guardrail":    guard,
 		},
 	}
 }

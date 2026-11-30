@@ -188,6 +188,18 @@ type Config struct {
 	LLMBreakerThreshold int
 	LLMBreakerCooldown  time.Duration
 	LLMUpstreamTimeout  time.Duration
+
+	// Guardrail: local rule engine at the LLM boundary.
+	GuardrailMode            string
+	GuardrailPolicyFile      string
+	GuardrailScanURL         string
+	GuardrailServiceToken    string
+	GuardrailDatabaseURL     string
+	GuardrailTimeout         time.Duration
+	GuardrailFailMode        string
+	GuardrailHoldbackChars   int
+	GuardrailMaxInputChars   int
+	GuardrailMaxSegmentChars int
 }
 
 func Load() Config {
@@ -334,6 +346,17 @@ func Load() Config {
 		LLMBreakerThreshold: envInt("LLM_BREAKER_THRESHOLD", 3),
 		LLMBreakerCooldown:  envDuration("LLM_BREAKER_COOLDOWN", 30*time.Second),
 		LLMUpstreamTimeout:  envDuration("LLM_UPSTREAM_TIMEOUT", 120*time.Second),
+
+		GuardrailMode:            env("GUARDRAIL_MODE", "observe"),
+		GuardrailPolicyFile:      env("GUARDRAIL_POLICY_FILE", ""),
+		GuardrailScanURL:         env("GUARDRAIL_SCAN_URL", ""),
+		GuardrailServiceToken:    env("GUARDRAIL_SERVICE_TOKEN", ""),
+		GuardrailDatabaseURL:     env("GUARDRAIL_DATABASE_URL", ""),
+		GuardrailTimeout:         envDuration("GUARDRAIL_TIMEOUT", 1200*time.Millisecond),
+		GuardrailFailMode:        env("GUARDRAIL_FAIL_MODE", "open"),
+		GuardrailHoldbackChars:   envInt("GUARDRAIL_HOLDBACK_CHARS", 64),
+		GuardrailMaxInputChars:   envInt("GUARDRAIL_MAX_INPUT_CHARS", 32768),
+		GuardrailMaxSegmentChars: envInt("GUARDRAIL_MAX_SEGMENT_CHARS", 512),
 	}
 }
 

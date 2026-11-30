@@ -41,6 +41,8 @@ def get_generator() -> AnswerGenerator:
         model=settings.llm_model,
         timeout_seconds=settings.llm_timeout_seconds,
         max_context_chars=settings.max_context_chars,
+        guardrail_token=settings.guardrail_token,
+        guardrail_checked=bool(settings.guardrail_url),
     )
 
 

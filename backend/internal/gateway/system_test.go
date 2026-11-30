@@ -11,7 +11,8 @@ func TestBuildCapabilitiesReportsDegradedFallbacks(t *testing.T) {
 		"MINERU_TARGET", "LLAMAINDEX_URL", "RAG_LLM_BASE_URL", "RAG_LLM_API_KEY",
 		"RAG_LLM_MODEL", "STATE_DRIVER", "QUEUE_DRIVER", "SANDBOX_BACKEND",
 		"OPENSANDBOX_URL", "RAG_AGENT_URL", "INGESTION_TARGET", "QUERY_TARGET",
-		"NEXUSFLOW_DEPLOYMENT_MODE",
+		"NEXUSFLOW_DEPLOYMENT_MODE", "GUARDRAIL_MODE", "GUARDRAIL_POLICY_FILE",
+		"GUARDRAIL_SCAN_URL", "GUARDRAIL_VENDOR_PROVIDER",
 	} {
 		t.Setenv(key, "")
 	}
@@ -32,6 +33,9 @@ func TestBuildCapabilitiesReportsDegradedFallbacks(t *testing.T) {
 }
 
 func TestBuildCapabilitiesReportsProductionDrivers(t *testing.T) {
+	for _, key := range []string{"GUARDRAIL_MODE", "GUARDRAIL_POLICY_FILE", "GUARDRAIL_SCAN_URL", "GUARDRAIL_VENDOR_PROVIDER"} {
+		t.Setenv(key, "")
+	}
 	t.Setenv("MINERU_TARGET", "http://mineru:8000")
 	t.Setenv("LLAMAINDEX_URL", "http://llamaindex:8000")
 	t.Setenv("RAG_LLM_BASE_URL", "https://api.deepseek.com/v1")
