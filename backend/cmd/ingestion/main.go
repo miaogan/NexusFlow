@@ -75,13 +75,16 @@ func main() {
 		connector.WebSource{}, connector.S3Source{}, connector.DBSource{})
 	if cfg.ConnectorSchedulerEnabled {
 		scheduler := connector.NewScheduler(connSvc, logger,
-			cfg.ConnectorSchedulerInterval, cfg.ConnectorSyncTimeout)
+			cfg.ConnectorSchedulerInterval, cfg.ConnectorSyncTimeout,
+			connector.WithSchedulerQueue(b, cfg.QueueTopicConnectorSync))
 		go scheduler.Run(ctx)
-		logger.Info("connector scheduler started", "interval", cfg.ConnectorSchedulerInterval)
+		logger.Info("connector scheduler started", "interval", cfg.ConnectorSchedulerInterval,
+			"topic", cfg.QueueTopicConnectorSync)
 	}
 	connSrv := &http.Server{
-		Addr:              cfg.IngestionHTTPAddr,
-		Handler:           connector.NewHandler(connSvc),
+		Addr: cfg.IngestionHTTPAddr,
+		Handler: connector.NewHandler(connSvc,
+			connector.WithSyncQueue(b, cfg.QueueTopicConnectorSync)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

@@ -45,7 +45,17 @@ class ConversationStore(Protocol):
         content: str,
         citations: list[dict[str, Any]],
         usage: dict[str, int] | None = None,
+        trace_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]: ...
+
+    def set_trace_events(
+        self,
+        conversation_id: str,
+        message_id: str,
+        trace_events: list[dict[str, Any]],
+    ) -> None:
+        """Persists the runtime trace of one streamed assistant turn."""
+        ...
 
     def truncate(self, conversation_id: str, message_id: str) -> dict[str, Any]:
         """Deletes the given message and every later message (plus its lineage)."""
@@ -137,6 +147,7 @@ def _new_message(
     content: str,
     citations: list[dict[str, Any]],
     usage: dict[str, int] | None = None,
+    trace_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": uuid.uuid4().hex,
@@ -145,6 +156,8 @@ def _new_message(
         "citations": citations,
         # Real token usage reported by the LLM; empty for user turns.
         "usage": usage or {},
+        # Runtime trace events (intent / stage / tool calls); assistant turns only.
+        "trace_events": list(trace_events or []),
         "created_at": _now(),
     }
 
@@ -239,13 +252,29 @@ class InMemoryConversationStore:
         content: str,
         citations: list[dict[str, Any]],
         usage: dict[str, int] | None = None,
+        trace_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        msg = _new_message(role, content, citations, usage)
+        msg = _new_message(role, content, citations, usage, trace_events)
         with self._lock:
             conv = self._conversations[conversation_id]
             conv["messages"].append(msg)
             conv["updated_at"] = msg["created_at"]
         return dict(msg)
+
+    def set_trace_events(
+        self,
+        conversation_id: str,
+        message_id: str,
+        trace_events: list[dict[str, Any]],
+    ) -> None:
+        with self._lock:
+            conv = self._conversations.get(conversation_id)
+            if conv is None:
+                return
+            for message in conv["messages"]:
+                if message["id"] == message_id:
+                    message["trace_events"] = list(trace_events or [])
+                    return
 
     def set_summary(
         self, conversation_id: str, summary: str, summary_count: int
@@ -521,6 +550,7 @@ class PostgresConversationStore:
                     content TEXT NOT NULL,
                     citations JSONB NOT NULL DEFAULT '[]'::jsonb,
                     usage JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    trace_events JSONB NOT NULL DEFAULT '[]'::jsonb,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
                 """
@@ -529,6 +559,11 @@ class PostgresConversationStore:
             conn.execute(
                 "ALTER TABLE rag_messages "
                 "ADD COLUMN IF NOT EXISTS usage JSONB NOT NULL DEFAULT '{}'::jsonb"
+            )
+            # Persisted runtime trace (intent / stage / tool events) for history replay.
+            conn.execute(
+                "ALTER TABLE rag_messages "
+                "ADD COLUMN IF NOT EXISTS trace_events JSONB NOT NULL DEFAULT '[]'::jsonb"
             )
             conn.execute(
                 """
@@ -613,7 +648,7 @@ class PostgresConversationStore:
                 return None
             rows = conn.execute(
                 """
-                SELECT id, role, content, citations, usage, created_at
+                SELECT id, role, content, citations, usage, trace_events, created_at
                 FROM rag_messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC
@@ -638,6 +673,7 @@ class PostgresConversationStore:
         content: str,
         citations: list[dict[str, Any]],
         usage: dict[str, int] | None = None,
+        trace_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         from psycopg.types.json import Jsonb
 
@@ -646,9 +682,9 @@ class PostgresConversationStore:
             row = conn.execute(
                 """
                 INSERT INTO rag_messages
-                    (id, conversation_id, role, content, citations, usage)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                RETURNING id, role, content, citations, usage, created_at
+                    (id, conversation_id, role, content, citations, usage, trace_events)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, role, content, citations, usage, trace_events, created_at
                 """,
                 (
                     msg_id,
@@ -657,6 +693,7 @@ class PostgresConversationStore:
                     content,
                     Jsonb(citations),
                     Jsonb(usage or {}),
+                    Jsonb(list(trace_events or [])),
                 ),
             ).fetchone()
             conn.execute(
@@ -664,6 +701,24 @@ class PostgresConversationStore:
                 (conversation_id,),
             )
         return _message_row(row)
+
+    def set_trace_events(
+        self,
+        conversation_id: str,
+        message_id: str,
+        trace_events: list[dict[str, Any]],
+    ) -> None:
+        from psycopg.types.json import Jsonb
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE rag_messages
+                SET trace_events = %s
+                WHERE id = %s AND conversation_id = %s
+                """,
+                (Jsonb(list(trace_events or [])), message_id, conversation_id),
+            )
 
     def set_summary(
         self, conversation_id: str, summary: str, summary_count: int
@@ -789,7 +844,7 @@ class PostgresConversationStore:
                 raise KeyError(message_id)
             prefix = conn.execute(
                 """
-                SELECT id, role, content, citations, usage, created_at
+                SELECT id, role, content, citations, usage, trace_events, created_at
                 FROM rag_messages
                 WHERE conversation_id = %s AND (created_at, id) < (%s, %s)
                 ORDER BY created_at ASC, id ASC
@@ -819,8 +874,9 @@ class PostgresConversationStore:
                 conn.execute(
                     """
                     INSERT INTO rag_messages
-                        (id, conversation_id, role, content, citations, usage, created_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        (id, conversation_id, role, content, citations, usage,
+                         trace_events, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         copied_id,
@@ -829,6 +885,7 @@ class PostgresConversationStore:
                         row["content"],
                         Jsonb(row.get("citations") or []),
                         Jsonb(row.get("usage") or {}),
+                        Jsonb(row.get("trace_events") or []),
                         row["created_at"],
                     ),
                 )
@@ -1011,6 +1068,7 @@ def _message_row(row: dict[str, Any]) -> dict[str, Any]:
         "content": row["content"],
         "citations": row.get("citations") or [],
         "usage": usage if usage else None,
+        "trace_events": list(row.get("trace_events") or []),
         "created_at": _iso(row["created_at"]),
     }
 

@@ -341,7 +341,7 @@ curl -s $GATEWAY/v1/connectors -H "Authorization: Bearer $TOKEN" \
 curl -s -X POST $GATEWAY/v1/connectors/<connector_id>/sync -H "Authorization: Bearer $TOKEN"
 ```
 
-同步会为抓取到的每个文档创建上传任务，随后与普通文件一样进入解析与索引流程。
+手动同步接口只负责投递 `connector.sync` 队列并立即返回 `202 QUEUED`，实际拉取由 processing-worker 消费执行；定时任务也走同一条队列。同步会为抓取到的每个文档创建上传任务，随后与普通文件一样进入解析与索引流程，可在连接器状态（IDLE / SYNCING / ERROR）与任务中心查看结果。
 
 ### 3.10 沙箱
 

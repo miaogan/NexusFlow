@@ -255,6 +255,12 @@ services:
       PARSE_MAX_ATTEMPTS: "3"
       # Parsed Markdown is indexed into Qdrant through the LlamaIndex service.
       LLAMAINDEX_URL: "http://llamaindex:8000"
+      # Connector sync jobs are consumed here (connector.sync) so the HTTP API
+      # returns immediately; the store must match the ingestion service.
+      CONNECTOR_DRIVER: ${CONNECTOR_DRIVER:-postgres}
+      CONNECTOR_DATABASE_URL: postgresql://nexusflow:${POSTGRES_PASSWORD:-nexusflow}@postgres:5432/nexusflow
+      CONNECTOR_ENCRYPTION_KEY: ${CONNECTOR_ENCRYPTION_KEY:-}
+      QUEUE_TOPIC_CONNECTOR_SYNC: ${QUEUE_TOPIC_CONNECTOR_SYNC:-connector.sync}
       # Publish task/index events to the gateway webhook ingest endpoint.
       GATEWAY_URL: "http://gateway:8080"
       WEBHOOK_EVENTS_TOKEN: ${WEBHOOK_EVENTS_TOKEN:-}

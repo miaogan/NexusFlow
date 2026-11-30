@@ -13,7 +13,11 @@ type Handler struct {
 	svc *Service
 }
 
-func NewHandler(svc *Service) http.Handler {
+func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
+	options := handlerOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
@@ -96,6 +100,33 @@ func NewHandler(svc *Service) http.Handler {
 	v1.POST("/:id/sync", func(c *gin.Context) {
 		tenantID, ok := tenant(c)
 		if !ok {
+			return
+		}
+		// Async mode: validate the connector, enqueue, and return immediately.
+		if options.publisher != nil && options.topic != "" {
+			_, found, err := svc.Get(c.Request.Context(), tenantID, c.Param("id"))
+			if err != nil {
+				fail(c, err)
+				return
+			}
+			if !found {
+				c.JSON(http.StatusNotFound, gin.H{"error": ErrNotFound.Error()})
+				return
+			}
+			if err := EnqueueSync(
+				c.Request.Context(), options.publisher, options.topic,
+				tenantID, c.Param("id"),
+			); err != nil {
+				c.JSON(http.StatusServiceUnavailable, gin.H{
+					"error": "enqueue connector sync: " + err.Error(),
+				})
+				return
+			}
+			c.JSON(http.StatusAccepted, gin.H{
+				"connector_id": c.Param("id"),
+				"status":       "QUEUED",
+				"queued":       true,
+			})
 			return
 		}
 		result, err := svc.Sync(c.Request.Context(), tenantID, c.Param("id"))

@@ -38,6 +38,7 @@ import {
   previewValue,
   reconstructedTrace,
   withStep,
+  traceFromMessage,
   type RunTrace,
 } from "../components/trajectory";
 import { Button, EmptyState, PageHeader, Select, Spinner } from "../components/ui";
@@ -492,11 +493,19 @@ export default function Chat() {
     setSubagents(grouped);
     setWorkflowID(detail.conversation.workflow_id ?? "");
     setWorkflowLocked(true);
+    // 用服务端持久化的 trace_events 还原历史运行轨迹。
+    const restored: Record<string, RunTrace> = {};
+    for (const message of enriched) {
+      if (message.role !== "assistant") continue;
+      const trace = traceFromMessage(message);
+      if (trace) restored[message.id] = trace;
+    }
     // 回退后同步丢弃已删除消息的客户端轨迹缓存。
     const keep = new Set(enriched.map((m) => m.id));
-    setTraces((prev) =>
-      Object.fromEntries(Object.entries(prev).filter(([id]) => keep.has(id))),
-    );
+    setTraces((prev) => ({
+      ...Object.fromEntries(Object.entries(prev).filter(([id]) => keep.has(id))),
+      ...restored,
+    }));
   }, []);
 
   const openConversation = async (id: string) => {

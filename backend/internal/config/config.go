@@ -151,6 +151,8 @@ type Config struct {
 	QueueTopicUploaded string
 	QueueTopicParsed   string
 	QueueTopicDLQ      string
+	// QueueTopicConnectorSync carries connector sync jobs to processing-worker.
+	QueueTopicConnectorSync string
 
 	ParseMaxAttempts  int
 	ParsePollInterval time.Duration
@@ -300,6 +302,9 @@ func Load() Config {
 		QueueTopicUploaded: env("QUEUE_TOPIC_UPLOADED", "file.uploaded"),
 		QueueTopicParsed:   env("QUEUE_TOPIC_PARSED", "file.parsed"),
 		QueueTopicDLQ:      env("QUEUE_TOPIC_DLQ", "task.dlq"),
+		QueueTopicConnectorSync: env(
+			"QUEUE_TOPIC_CONNECTOR_SYNC", "connector.sync",
+		),
 
 		ParseMaxAttempts:  envInt("PARSE_MAX_ATTEMPTS", 3),
 		ParsePollInterval: envDuration("PARSE_POLL_INTERVAL", 2*time.Second),

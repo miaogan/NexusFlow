@@ -51,6 +51,8 @@ MAX_SUBAGENT_TEXT = 800
 CLARIFY_MAX_ROUNDS = 2
 # nexusflow_sdk.step() 输出的结构化步骤前缀。
 STEP_MARKER = "__NEXUSFLOW_STEP__"
+# 单轮问答最多持久化的运行事件数，防止异常长流撑爆 trace_events。
+MAX_TRACE_EVENTS = 200
 _ESCAPE_HINTS = (
     "取消",
     "算了",
@@ -391,12 +393,19 @@ class ChatService:
         answer: str,
         citations: list[dict[str, Any]],
         usage: dict[str, int] | None = None,
+        trace_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Stores the assistant turn, or returns an ephemeral envelope."""
         if conv is None:
             return self._ephemeral_message("assistant", answer)
         return await run_in_threadpool(
-            self._store.append, conv["id"], "assistant", answer, citations, usage
+            self._store.append,
+            conv["id"],
+            "assistant",
+            answer,
+            citations,
+            usage,
+            trace_events,
         )
 
     @staticmethod
@@ -934,6 +943,41 @@ class ChatService:
         )
 
     async def chat_stream(
+        self,
+        req: ChatRequest,
+        tenant_id: str,
+        user_id: str,
+        auth_header: str | None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Streams pipeline events and persists the runtime trace of the turn.
+
+        The wrapper records every non-token event with a timestamp and writes
+        it to the assistant message once the turn finishes, so a historical
+        conversation can replay the same trace in the console.
+        """
+        trace_events: list[dict[str, Any]] = []
+        async for event in self._chat_stream_impl(
+            req, tenant_id, user_id, auth_header
+        ):
+            event_type = str(event.get("type") or "")
+            if event_type != "token" and len(trace_events) < MAX_TRACE_EVENTS:
+                trace_events.append({**event, "ts": int(time.time() * 1000)})
+            if event_type == "done":
+                conversation_id = str(event.get("conversation_id") or "")
+                message_id = str(event.get("message_id") or "")
+                if conversation_id and message_id:
+                    try:
+                        await run_in_threadpool(
+                            self._store.set_trace_events,
+                            conversation_id,
+                            message_id,
+                            trace_events,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - trace is best-effort
+                        logger.warning("persist trace events failed: %s", exc)
+            yield event
+
+    async def _chat_stream_impl(
         self,
         req: ChatRequest,
         tenant_id: str,

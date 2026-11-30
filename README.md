@@ -10,7 +10,7 @@
 
 **文档导航**：[快速上手](docs/quickstart.md) · [用户使用指南](docs/user-guide.md) · [文档中心](docs/README.md) · [部署与运维](docs/deployment.md) · [系统架构](docs/architecture.md) · [项目海报](docs/poster.html)
 
-> 说明：设计文档标题为 V4.0，正文部分沿用了 V2.0 的演进叙述（“V2.0 新增 LlamaIndex 服务”等），属于保留的历史上下文，不影响当前架构与代码结构。
+> 建议阅读路径：快速开始（单进程跑通）→ 架构总览 → 控制台与运行时调试 → 部署与运维。可视化入口：`/chat` 的运行轨迹坞、`/workflow` 的 DAG 画布、`/approvals` 的审批时间线。
 
 ## 架构总览
 
@@ -87,7 +87,7 @@ flowchart TB
 分层职责：
 
 - **接入层**：Gateway 统一鉴权（JWT / API Key → tenant_id + 权限点）、租户级限流、trace 透传；Auth / User 服务负责签发令牌、管理账号与全局角色，并按知识库解析 `kb:admin` / `kb:editor` / `kb:viewer` 权限；Metering 负责租户用量与配额。
-- **编排调度层**：Workflow Engine 解析 DAG、按依赖并发调度；Ingestion 接收上传、连接器增量同步、级联删除并投递任务，Reindex 复用已持久化的解析产物。
+- **编排调度层**：Workflow Engine 解析 DAG、按依赖并发调度；Ingestion 接收上传、连接器管理、级联删除并投递任务，Reindex 复用已持久化的解析产物。连接器的定时与手动同步统一投递 `connector.sync` 队列，由 processing-worker 拉取执行，HTTP 同步接口立即返回 `202 QUEUED`。
 - **执行加工层**：Processing Worker 调用 MinerU 解析并把 Markdown 持久化为 `tenant/kb/parsed/<task>.md`；LlamaIndex Service 负责语义/层级切块、索引与 Embedding；Sandbox Execution 经 OpenSandbox 执行自定义代码。
 - **检索问答层**：Query Service 并行多路召回，RRF 融合，Cross-Encoder 重排，任一非核心路失败 Fail-open；Agent Hub 作为星型调度中心，按 capability 路由到 intent / summary / memory，经 Gateway 复用统一检索链路。
 - **存储层**：RabbitMQ/Kafka 消息与 DLQ、MinIO 原文件与解析产物、Qdrant 文档向量（dense/sparse）与记忆向量（dense）、PostgreSQL 身份/反馈/会话/记忆正文、Redis 任务状态、计量与令牌吊销。
@@ -151,6 +151,7 @@ flowchart TB
 - **双视图**：坞内「轨迹」是时间轴 + 虚拟滚动事件表；「调试」是工作流编排式画布（React Flow）。
 - **运行图**：每轮一行从左到右展开，超长自动换行；主链跨轮首尾相连。子 Agent 调用显示为带 `⟳` 的节点，其内部步骤按 `round` 分轮包进「内部循环」框，轮间「下一轮」、末轮回边「⟳ 循环」形成闭环。
 - **步骤回放**：`STEP n/N` + 播放 / 滑块，游标会走进子 Agent 内部循环，逐格点亮内部节点与循环框；右侧检查器同步展示当前步骤、运行状态（本步变化高亮）、节点详情与检查点（时间旅行）。
+- **历史轨迹还原**：流式问答结束后，意图、阶段、工具调用与审批等事件会写入 `rag_messages.trace_events`（带毫秒时间戳，最多 200 条）；重新打开历史会话时按这些事件重建同一张运行图，不再只有粗粒度大纲。
 - **画布编辑**：主节点、循环框、内部步骤都可拖动微调（拖子 Agent 节点会带动循环框）；右上角「美化」重置布局并适配，整图过小时自动聚焦循环框，可在「循环 / 全览」间切换。
 - **重问与回退**：用户消息支持「从本轮重新问答」（新建对话重问 / 覆盖本次对话）与「回退本轮」（删除本轮及之后的消息与子 Agent 产物，并把问题回填输入框）。
 
@@ -243,7 +244,8 @@ python scripts/seed_demo_data.py
 ### 3. 完整容器编排
 
 ```bash
-cp .env.example .env
+cp .env.example .env            # 本地/演示
+# 生产基线：cp .env.production.example .env.production（已切换 Postgres/Redis/RabbitMQ 等外部驱动）
 make up
 ```
 
@@ -381,6 +383,7 @@ PENDING → FETCHED → PARSING → PARSED → CHUNKED → EMBEDDED → INDEXED 
 | POST | `/v1/files/:id/reindex` | `task:write` + `kb:editor` | 从已解析内容重建索引 |
 | GET/POST | `/v1/connectors` | `kb:write` | 外部数据源连接器列表 / 创建（配置加密存储） |
 | GET/DELETE | `/v1/connectors/:id` | `kb:write` | 连接器详情（密钥脱敏） / 删除 |
+| POST | `/v1/connectors/:id/sync` | `kb:write` | 投递 `connector.sync` 异步任务，返回 `202 QUEUED` |
 | POST | `/v1/connectors/:id/sync` | `kb:write` | 手动增量同步，返回创建/跳过/失败计数 |
 | GET/POST | `/v1/api-keys` | `apikey:write` | 列出 / 签发租户 API Key（明文仅创建时返回） |
 | DELETE | `/v1/api-keys/:id` | `apikey:write` | 吊销 API Key |

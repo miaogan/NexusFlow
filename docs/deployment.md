@@ -16,6 +16,8 @@
 
 ## 2. 配置
 
+> 生产基线变量清单见仓库根目录 `.env.production.example`（默认切换 Postgres / Redis / RabbitMQ / Qdrant 等外部驱动，并标注所有敏感项）。K8s 场景可将其拆分进 ConfigMap 与 Secret。
+
 1. 修改 ConfigMap `app-config`：
    - `REDIS_ADDR`、`QUEUE_URL`、`OBJECT_STORE_BASE`、`OPENSANDBOX_URL` 指向实际服务。
    - `IDENTITY_DRIVER=redis`、`METERING_DRIVER=redis`：身份与计量在副本间共享，必须使用同一 Redis。

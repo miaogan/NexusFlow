@@ -41,21 +41,21 @@ stack: Go 调度 + MinerU 解析 + LlamaIndex 数据加工 + Agent Hub 星型调
 
 ## 1. 项目概述
 
-本项目旨在构建一个高并发、可水平扩展、支持自定义编排的分布式文件向量化数据管道，用于将海量异构文件（PDF、Word、TXT 等）转化为可检索的向量数据，服务于下游 RAG 与语义检索场景。V2.0 在 V1.0 的基础上完成了关键重构：将原本拟由 Go 侧承担的文本切块、索引构建与 Embedding 调用逻辑，整体下沉为一个独立的 LlamaIndex 数据处理微服务，形成“Go 编排调度 + Python 专业加工”的混合架构，从而在保住 Go 高并发调度优势的同时，充分复用 LlamaIndex 生态在切块、索引与检索策略上的成熟能力。
+NexusFlow 是一个高并发、可水平扩展、支持自定义编排的分布式 RAG 与多智能体平台：把海量异构文件（PDF、Word、TXT 等）加工为可检索的向量与图谱数据，并在其上提供多路召回、工具调用、子 Agent 协同与工作流编排能力。
 
-V2.0 技术选型的核心考量如下：
+架构采用“Go 控制面 + Python AI 生态”的双栈划分：
 
-- Go 语言：编译为单一二进制，云原生部署友好；Goroutine 与 Channel 天然契合生产者-消费者模型，单机可支撑数万并发。V2.0 中 Go 专注于任务流转、DAG 编排、外部引擎调用与状态管理，不再承载复杂的数据加工逻辑。
-- MinerU：作为专业文档解析引擎，弥补 Go 生态在复杂 PDF / Word 深度解析上的短板，输出结构化 Markdown / JSON，作为 LlamaIndex 切块的高质量标准输入。
-- LlamaIndex（Python 微服务）：承担语义切块、层级切块、多路索引构建与 Embedding 编排，替代 Go 侧简单切块，显著提升 RAG 检索精度。它是 V2.0 新增的数据加工核心。
-- 外部 Embedding API：向量化推理外置，由 LlamaIndex 内部以 Client 方式调用，系统自身无需维护沉重的模型推理服务。
-- OpenSandbox：为企业级 AI 代码执行提供安全隔离沙箱，是系统支持“自定义代码节点”的基础设施，使平台从固定管道升级为可编排的工作流平台。
+- **Go 控制面**：Gateway（JWT / API Key、限流、RBAC、trace 透传）、Workflow Engine（DAG 调度、HITL）、Ingestion（上传、连接器、级联删除）、Query Service（多路召回、RRF、重排）、Sandbox Execution 与 LLM Gateway。编译为单一二进制，Goroutine 适合高并发 I/O 与状态机编排。
+- **Python AI 生态**：LlamaIndex 负责解析后的切块、Embedding、索引与 LightRAG 图谱；Agent Hub 负责意图识别、摘要压缩、长期记忆与 Supervisor 推理循环，并可在 local / remote / hybrid 拓扑下拆分部署。
+- **契约与存储**：Protobuf 是跨语言唯一契约；Postgres、Redis、RabbitMQ、Qdrant、MinIO 分别承载身份与会话、状态与配额、任务事件、向量与对象存储。
+- **执行隔离**：MinerU 输出结构化 Markdown / 布局，OpenSandbox 提供带 TTL、出口白名单与作用域令牌的代码执行环境；沙箱可通过 `nexusflow_sdk` 回调检索与工具。
+- **可观测性**：全链路 trace 透传、内存轨迹视图与 Langfuse 导出，配合离线评测与真机冒烟脚本。
 
-特别说明：LlamaIndex 官方仅提供 Python 与 TypeScript 版本 SDK，不存在官方 Go 原生实现。因此本架构将其作为独立服务通过 gRPC/HTTP 接入，而非嵌入 Go 进程，这是保证能力上限与生态兼容性的正确工程决策。
+LlamaIndex 官方仅提供 Python / TypeScript SDK，因此作为独立服务通过 gRPC/HTTP 接入，而不是嵌入 Go 进程。
 
 ## 2. 总体架构
 
-系统整体采用微服务 + 消息驱动的分层结构，自上而下划分为接入层、编排调度层、执行加工层、检索问答层与存储层。各阶段以消息队列解耦，实现故障隔离与独立弹性伸缩。V2.0 的关键变化在于执行加工层引入了以 Python 实现的 LlamaIndex 服务，与 Go 服务通过 gRPC 协同；后续版本又补齐了独立鉴权、租户计量、检索问答与文档重建链路。
+系统整体采用微服务 + 消息驱动的分层结构，自上而下划分为接入层、编排调度层、执行加工层、检索问答层与存储层。各阶段以消息队列解耦，实现故障隔离与独立弹性伸缩；执行加工层的 LlamaIndex 服务通过 gRPC 与 Go 服务协同，检索问答层由 Agent Hub 统一编排。
 
 ```text
 +----------------------------------------------------------------------------------+
@@ -124,7 +124,7 @@ V4.0 在接入层进一步拆出 Auth Service 与 User Service：JWT 的签发�
 | Agent Hub | Python | 星型调度 RAG 对话与 intent / summary / memory；默认单容器，可 `ROLE` 拆分 | CPU+网络，可水平扩展 |
 | Sandbox Execution Service | Go | 经 OpenSandbox 执行自定义代码节点 | 隔离执行，短时生命周期 |
 
-说明：将切块与向量化下沉到 LlamaIndex（Python）服务，是 V2.0 最重要的架构调整。它避免了用 Go 从零复刻语义切块与高级索引策略，直接复用 LlamaIndex 成熟的 Node Parser、Ingestion Pipeline 与向量库集成，同时保持了 Go 侧的轻量与高并发。
+说明：将切块与向量化交给 LlamaIndex（Python）服务，是本架构的核心决策。它避免了用 Go 从零复刻语义切块与高级索引策略，直接复用成熟 Node Parser、Ingestion Pipeline 与向量库集成，同时保持 Go 侧的轻量与高并发。
 
 ### 3.1 Agent Hub 星型调度
 
@@ -200,7 +200,7 @@ Agent Hub 是 intent / summary / memory 的中心节点，Hub 与 Agent 构成�
 
 ## 4. LlamaIndex 数据处理服务设计
 
-本章为 V2.0 新增，专门说明 LlamaIndex 作为独立微服务的定位、职责边界与工程实现要点。它是本架构区别于传统 Go 硬编码管道的核心。
+本章说明 LlamaIndex 作为独立微服务的定位、职责边界与工程实现要点，它是本架构区别于传统 Go 硬编码管道的核心。
 
 ### 4.1 职责边界
 
@@ -231,7 +231,7 @@ LlamaIndex Service 由 FastAPI 封装为一组 RESTful / gRPC 接口，接收 Go
 
 ## 5. 核心数据流转与状态机
 
-系统采用事件驱动与状态机模式，确保长事务的可靠性与可追溯性。V2.0 中，CHUNKED 之后的加工由 LlamaIndex 服务完成，任务在全链路中依次流转：
+系统采用事件驱动与状态机模式，确保长事务的可靠性与可追溯性。CHUNKED 之后的加工由 LlamaIndex 服务完成，任务在全链路中依次流转：
 
 ```text
 PENDING -> FETCHED -> PARSING -> PARSED
@@ -262,7 +262,7 @@ PENDING -> FETCHED -> PARSING -> PARSED
 
 ### 6.3 切块与索引（下沉至 LlamaIndex）
 
-V2.0 将切块从 Go 迁移至 LlamaIndex 服务。LlamaIndex 按标题层级与语义边界进行结构化切分，表格与公式保留在文本块中，图片以 `image_urls` 元数据随所在块返回，使 RAG 检索时可精准命中表格或公式，并在引用中展示对应图表。
+切块由 LlamaIndex 服务承担。它按标题层级与语义边界进行结构化切分，表格与公式保留在文本块中，图片以 `image_urls` 元数据随所在块返回，使 RAG 检索时可精准命中表格或公式，并在引用中展示对应图表。
 
 ### 6.4 限流与背压
 
@@ -290,7 +290,7 @@ V2.0 将切块从 Go 迁移至 LlamaIndex 服务。LlamaIndex 按标题层级与
 
 ## 7. 动态节点弹性伸缩
 
-当某阶段阻塞时自动扩容，是本系统的关键工程能力。V2.0 中 LlamaIndex 服务因其 CPU+网络混合负载特征，同样纳入统一扩缩容体系。方案分为集群级与应用级两层。
+当某阶段阻塞时自动扩容，是本系统的关键工程能力。LlamaIndex 服务因 CPU+网络混合负载特征，同样纳入统一扩缩容体系。方案分为集群级与应用级两层。
 
 ### 7.1 集群级：K8s HPA + 自定义指标
 
@@ -352,7 +352,7 @@ OpenSandbox 作为控制平面，承担沙箱的创建、调度、隔离与回�
 
 ## 10. 接口定义（Protocol Buffers）
 
-以下为系统核心服务的 Protobuf 契约，含 V2.0 新增的 LlamaIndexService（数据加工服务）、SandboxExecutionService（自定义代码节点），以及 V4.0 的 AuthService / UserService（认证与 RBAC，完整定义见 `proto/vectorization/v1/identity.proto`）。跨服务、跨语言调用以此为准。
+以下为系统核心服务的 Protobuf 契约，含 LlamaIndexService（数据加工）、SandboxExecutionService（代码执行）与 AuthService / UserService（认证与 RBAC，完整定义见 `proto/vectorization/v1/identity.proto`）。跨服务、跨语言调用以此为准。
 
 ```protobuf
 syntax = "proto3";

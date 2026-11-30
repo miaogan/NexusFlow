@@ -230,6 +230,13 @@ export interface ConversationListResponse {
   offset: number;
 }
 
+/** One persisted runtime event (intent / stage / tool call) of a turn. */
+export interface TraceEvent {
+  type: string;
+  ts?: number;
+  [key: string]: unknown;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | string;
@@ -240,6 +247,8 @@ export interface ChatMessage {
   query?: string;
   /** Real token usage of an assistant turn, persisted with the message. */
   usage?: ChatUsage;
+  /** Runtime trace events persisted by the backend for history replay. */
+  trace_events?: TraceEvent[];
   created_at: string;
 }
 

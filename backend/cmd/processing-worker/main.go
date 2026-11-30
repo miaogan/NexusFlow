@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/nexusflow/nexusflow/backend/internal/config"
+	"github.com/nexusflow/nexusflow/backend/internal/connector"
 	"github.com/nexusflow/nexusflow/backend/internal/indexing"
+	"github.com/nexusflow/nexusflow/backend/internal/ingestion"
 	"github.com/nexusflow/nexusflow/backend/internal/mineru"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/broker"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/grpcserver"
@@ -71,6 +73,25 @@ func main() {
 	objects, objErr := store.NewLocalObjectStore(cfg.ObjectStoreDir, cfg.ObjectStoreBase)
 	if objErr != nil {
 		logger.Warn("object store unavailable, parsed markdown will not be persisted", "error", objErr)
+	}
+	// Connector sync jobs arrive on connector.sync. The worker owns the pull so
+	// the ingestion HTTP API can return immediately; RegisterContent reuses the
+	// normal ingestion task pipeline.
+	if objErr == nil {
+		connStore := connector.NewStore(ctx, cfg.ConnectorDriver,
+			cfg.ConnectorDatabaseURL, connector.NewCipher(cfg.ConnectorEncryptionKey))
+		if closer, ok := connStore.(interface{ Close() error }); ok {
+			defer func() { _ = closer.Close() }()
+		}
+		registrar := ingestion.NewService(objects, st, b, logger,
+			cfg.ObjectStoreBase, cfg.QueueTopicUploaded)
+		connSvc := connector.NewService(connStore, registrar, logger,
+			connector.WebSource{}, connector.S3Source{}, connector.DBSource{})
+		b.Subscribe(cfg.QueueTopicConnectorSync,
+			connector.SyncHandler(connSvc, cfg.ConnectorSyncTimeout, logger))
+		logger.Info("connector sync consumer started", "topic", cfg.QueueTopicConnectorSync)
+	} else {
+		logger.Warn("connector sync consumer disabled: object store unavailable")
 	}
 	workerOpts := []processing.WorkerOption{}
 	if objErr == nil {

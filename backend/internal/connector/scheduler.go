@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nexusflow/nexusflow/backend/internal/queue"
 )
 
 const (
@@ -20,15 +22,31 @@ const (
 // Runs are claimed in the store, so overlapping replicas fire each connector
 // at most once per minute.
 type Scheduler struct {
-	service  *Service
-	logger   *slog.Logger
-	interval time.Duration
-	timeout  time.Duration
-	now      func() time.Time
+	service   *Service
+	logger    *slog.Logger
+	interval  time.Duration
+	timeout   time.Duration
+	now       func() time.Time
+	publisher queue.Publisher
+	topic     string
+}
+
+// SchedulerOption configures how due runs are dispatched.
+type SchedulerOption func(*Scheduler)
+
+// WithSchedulerQueue enqueues connector.sync jobs instead of syncing inline.
+func WithSchedulerQueue(publisher queue.Publisher, topic string) SchedulerOption {
+	return func(s *Scheduler) {
+		s.publisher = publisher
+		s.topic = topic
+	}
 }
 
 // NewScheduler builds a scheduler; zero durations fall back to the defaults.
-func NewScheduler(svc *Service, logger *slog.Logger, interval, timeout time.Duration) *Scheduler {
+func NewScheduler(
+	svc *Service, logger *slog.Logger, interval, timeout time.Duration,
+	opts ...SchedulerOption,
+) *Scheduler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -38,13 +56,17 @@ func NewScheduler(svc *Service, logger *slog.Logger, interval, timeout time.Dura
 	if timeout <= 0 {
 		timeout = DefaultSyncTimeout
 	}
-	return &Scheduler{
+	scheduler := &Scheduler{
 		service:  svc,
 		logger:   logger,
 		interval: interval,
 		timeout:  timeout,
 		now:      time.Now,
 	}
+	for _, opt := range opts {
+		opt(scheduler)
+	}
+	return scheduler
 }
 
 // Run evaluates schedules until the context is cancelled.
@@ -102,6 +124,15 @@ func (s *Scheduler) runOnce(ctx context.Context, now time.Time) {
 func (s *Scheduler) syncOne(ctx context.Context, spec Spec) {
 	syncCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
+	if s.publisher != nil && s.topic != "" {
+		if err := EnqueueSync(syncCtx, s.publisher, s.topic, spec.TenantID, spec.ID); err != nil {
+			s.logger.Warn("scheduled connector enqueue failed",
+				"connector", spec.ID, "error", err)
+			return
+		}
+		s.logger.Info("scheduled connector enqueued", "connector", spec.ID)
+		return
+	}
 	result, err := s.service.Sync(syncCtx, spec.TenantID, spec.ID)
 	if err != nil {
 		s.logger.Warn("scheduled connector sync failed", "connector", spec.ID, "error", err)

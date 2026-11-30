@@ -79,6 +79,8 @@ class MessageOut(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     # Real token usage of an assistant turn; None for user turns or old rows.
     usage: ChatUsage | None = None
+    # Persisted runtime trace events (intent / stages / tool calls).
+    trace_events: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str
 
 

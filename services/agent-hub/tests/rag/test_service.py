@@ -260,6 +260,25 @@ def _collect_stream(service: ChatService, req: ChatRequest, tenant: str, user: s
     return asyncio.run(run())
 
 
+def test_chat_stream_persists_runtime_trace_events() -> None:
+    store = InMemoryConversationStore()
+    service = ChatService(store, FakeStreamGraph(), Settings(_env_file=None))
+
+    events = _collect_stream(service, ChatRequest(message="hi"), "t1", "u1")
+    done = events[-1]
+    detail = store.get("t1", "u1", done["conversation_id"])
+    assert detail is not None
+    assistant = detail["messages"][-1]
+    trace = assistant["trace_events"]
+
+    assert {event["type"] for event in trace} >= {"stage", "intent", "done"}
+    assert all("ts" in event for event in trace)
+    assert any(
+        event.get("stage") == "retrieve" and event.get("status") == "done"
+        for event in trace
+    )
+
+
 def test_chat_stream_emits_pipeline_events_and_persists() -> None:
     store = InMemoryConversationStore()
     graph = FakeStreamGraph()
