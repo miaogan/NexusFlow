@@ -590,6 +590,20 @@ function traceLabel(record: LedgerRecord): string {
   return record.label;
 }
 
+/** 子 Agent 内部步骤的状态圆点：窄节点里比文字更省空间。 */
+function innerDot(status: RecordStatus): string {
+  switch (status) {
+    case "running":
+      return "bg-accent";
+    case "error":
+      return "bg-rose-400";
+    case "skipped":
+      return "bg-slate-600";
+    default:
+      return "bg-emerald-400/80";
+  }
+}
+
 /** 画布节点：左侧为输入、右侧为输出，上下两个隐藏连线点用于换行与分支。 */
 function TraceNode({ data }: NodeProps<TraceNodeData>) {
   const tone = TRACE_TONE[data.kind];
@@ -704,12 +718,13 @@ function TraceNode({ data }: NodeProps<TraceNodeData>) {
 }
 
 /* 子 Agent 内部循环的画布尺寸：一轮一行，行内步骤横排，外层包一个循环框。 */
-const TRACE_INNER_W = 140;
-const TRACE_INNER_GAP = 16;
+const TRACE_INNER_W = 118;
+const TRACE_INNER_GAP = 14;
 const TRACE_ROUND_PITCH = 44;
 const TRACE_LOOP_HEADER = 24;
-const TRACE_LOOP_PAD = 14;
-const TRACE_ROUND_TAG_W = 52;
+const TRACE_LOOP_PAD = 12;
+const TRACE_TAG_GAP = 10;
+const TRACE_ROUND_TAG_W = 54;
 
 interface InnerNodeData {
   label: string;
@@ -758,7 +773,10 @@ function InnerTraceNode({ data }: NodeProps<InnerNodeData>) {
           {isTool ? "T" : "•"}
         </span>
         <span className="min-w-0 flex-1 truncate text-[10px] text-slate-200">{data.label}</span>
-        <span className="shrink-0 text-[9px] text-slate-500">{statusLabel(data.status)}</span>
+        <span
+          title={statusLabel(data.status)}
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${innerDot(data.status)}`}
+        />
       </div>
       <Handle
         id="sr"
@@ -791,7 +809,7 @@ interface RoundTagData {
 function RoundTag({ data }: NodeProps<RoundTagData>) {
   return (
     <div
-      className="relative flex h-[22px] items-center justify-center rounded-full border border-[#b48df5]/30 bg-[#b48df5]/10 text-[9px] text-[#c9aef8]"
+      className="relative flex h-[22px] items-center justify-center rounded-full border border-[#b48df5]/30 bg-[#b48df5]/10 text-[10px] text-[#c9aef8]"
       style={{ width: TRACE_ROUND_TAG_W, opacity: data.reached ? 1 : 0.45 }}
     >
       <Handle
@@ -836,10 +854,10 @@ function LoopFrame({ data }: NodeProps<LoopFrameData>) {
       }`}
       style={{ opacity: data.reached ? 1 : 0.45 }}
     >
-      <div className="flex items-center gap-1 px-2 pt-1 text-[9px] text-slate-500">
+      <div className="flex items-center gap-1 px-2 pt-1 text-[10px] text-slate-500">
         <span className="text-[#c9aef8]">⟳</span>
         <span>内部循环</span>
-        <span className="font-mono text-[8px] text-slate-600">
+        <span className="font-mono text-[9px] text-slate-600">
           {data.rounds} 轮 · {data.steps} 步
         </span>
       </div>
@@ -1041,7 +1059,7 @@ function buildTraceGraph(
       const frameW =
         TRACE_LOOP_PAD * 2 +
         TRACE_ROUND_TAG_W +
-        12 +
+        TRACE_TAG_GAP +
         maxCols * TRACE_INNER_W +
         (maxCols - 1) * TRACE_INNER_GAP;
       const frameH =
@@ -1126,7 +1144,7 @@ function buildTraceGraph(
               x:
                 TRACE_LOOP_PAD +
                 TRACE_ROUND_TAG_W +
-                12 +
+                TRACE_TAG_GAP +
                 colIndex * (TRACE_INNER_W + TRACE_INNER_GAP),
               y: rowY,
             },
@@ -1217,6 +1235,11 @@ function buildTraceGraph(
   return { nodes, edges };
 }
 
+/** 等一段时间，用于等 fitView 动画结束再读取缩放。 */
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 function TraceCanvas({
   flow,
   selectedKey,
@@ -1231,15 +1254,27 @@ function TraceCanvas({
   cursor?: number | null;
   recordOrder?: Map<string, number>;
 }) {
-  const { fitView } = useReactFlow();
+  const { fitView, getZoom } = useReactFlow();
   // 手动拖动的节点位置：只覆盖布局，不改变连线与回放语义。
   const [manual, setManual] = useState<Record<string, { x: number; y: number }>>({});
+  /** 视口是否聚焦在子 Agent 循环上（全图缩得太小读不清时使用）。 */
+  const [loopFocused, setLoopFocused] = useState(false);
   const graph = useMemo(
     () => buildTraceGraph(flow, recordOrder, cursor, selectedKey, manual),
     [flow, recordOrder, cursor, selectedKey, manual],
   );
   // 结构变化时才重新适配视口，回放推进不打断用户当前的缩放/平移。
   const layoutKey = useMemo(() => graph.nodes.map((node) => node.id).join("|"), [graph.nodes]);
+
+  // 可聚焦的循环框：优先当前选中的子 Agent，否则取第一个。
+  const loopIds = useMemo(
+    () => graph.nodes.filter((node) => node.type === "loop").map((node) => node.id),
+    [graph.nodes],
+  );
+  const focusId = useMemo(() => {
+    const selectedLoop = selectedKey ? `loop:${selectedKey}` : "";
+    return loopIds.includes(selectedLoop) ? selectedLoop : loopIds[0] ?? "";
+  }, [loopIds, selectedKey]);
 
   // 记录本次布局的位置，拖动结束时用它换算位移。
   const positionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
@@ -1254,13 +1289,27 @@ function TraceCanvas({
     setManual({});
   }, [flow]);
 
+  const fitAll = useCallback(
+    (duration = 280) => fitView({ padding: 0.08, duration, minZoom: 0.35, maxZoom: 1.1 }),
+    [fitView],
+  );
+
+  const fitLoop = useCallback(
+    (duration = 320) => {
+      if (!focusId) return Promise.resolve(false);
+      return fitView({ nodes: [{ id: focusId }], padding: 0.08, duration, maxZoom: 1.4 });
+    },
+    [fitView, focusId],
+  );
+
   useEffect(() => {
     if (!layoutKey) return;
     const timer = window.setTimeout(() => {
-      void fitView({ padding: 0.12, duration: 280, minZoom: 0.4 });
+      setLoopFocused(false);
+      void fitAll(280);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [layoutKey, fitView]);
+  }, [layoutKey, fitAll]);
 
   const handleDragStop = useCallback((_: unknown, node: FlowNode) => {
     const base = positionsRef.current.get(node.id);
@@ -1282,13 +1331,23 @@ function TraceCanvas({
     });
   }, []);
 
-  /** 一键美化：清掉手动位置，重新自动排布并适配视口。 */
+  /**
+   * 一键美化：清掉手动位置并重新排布。
+   * 全图缩得太小（< 0.62）时自动聚焦子 Agent 循环，避免循环区挤成一小坨；
+   * 此时右上角切换为「全览」，可随时回到全图。
+   */
   const handleBeautify = useCallback(() => {
     setManual({});
-    window.setTimeout(() => {
-      void fitView({ padding: 0.08, duration: 320, minZoom: 0.45, maxZoom: 1.1 });
+    window.setTimeout(async () => {
+      setLoopFocused(false);
+      await fitAll(300);
+      await wait(340);
+      if (focusId && getZoom() < 0.62) {
+        await fitLoop(320);
+        setLoopFocused(true);
+      }
     }, 60);
-  }, [fitView]);
+  }, [fitAll, fitLoop, focusId, getZoom]);
 
   if (graph.nodes.length === 0) {
     return (
@@ -1316,7 +1375,7 @@ function TraceCanvas({
           if (node.type === "trace") onSelect(node.id);
         }}
         fitView
-        fitViewOptions={{ padding: 0.12, minZoom: 0.4 }}
+        fitViewOptions={{ padding: 0.08, minZoom: 0.35 }}
         minZoom={0.25}
         maxZoom={1.5}
         proOptions={{ hideAttribution: true }}
@@ -1330,10 +1389,29 @@ function TraceCanvas({
             已手动调整
           </span>
         )}
+        {focusId && (
+          <button
+            type="button"
+            onClick={() => {
+              if (loopFocused) {
+                setLoopFocused(false);
+                void fitAll(300);
+              } else {
+                setLoopFocused(true);
+                void fitLoop(320);
+              }
+            }}
+            title={loopFocused ? "回到全图" : "放大聚焦子 Agent 循环"}
+            aria-label={loopFocused ? "回到全图" : "聚焦子 Agent 循环"}
+            className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#b48df5]/30 bg-[#232126]/95 px-2 py-1 text-[9px] text-[#c9aef8] shadow-lg backdrop-blur transition hover:bg-[#b48df5]/15"
+          >
+            {loopFocused ? "全览" : "循环"}
+          </button>
+        )}
         <button
           type="button"
           onClick={handleBeautify}
-          title="一键美化：重置自动布局并适配视图"
+          title="一键美化：重置自动布局并适配视图（子 Agent 循环过小时自动聚焦）"
           aria-label="一键美化运行图"
           className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-[#232126]/95 px-2 py-1 text-[9px] text-slate-300 shadow-lg backdrop-blur transition hover:bg-white/10 hover:text-accent"
         >

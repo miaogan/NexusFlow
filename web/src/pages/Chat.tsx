@@ -11,16 +11,19 @@ import {
 import { useOutletContext } from "react-router-dom";
 import {
   chatStream,
+  forkConversation,
   getConversation,
   hasPermission,
   listConversations,
   listWorkflowDefinitions,
   submitFeedback,
+  truncateConversation,
 } from "../api/client";
 import type { LayoutContext } from "../components/Layout";
 import type {
   ChatMessage,
   Citation,
+  ConversationDetail,
   ConversationSummary,
   SubAgentRun,
   WorkflowDefinition,
@@ -272,8 +275,18 @@ export default function Chat() {
   const [correctingId, setCorrectingId] = useState<string | null>(null);
   const [correction, setCorrection] = useState("");
   const [corrected, setCorrected] = useState<Record<string, boolean>>({});
+  // 回退是破坏性操作，需要点两次确认（4 秒内有效）。
+  const [confirmRewind, setConfirmRewind] = useState<string | null>(null);
+  // 重新问答方式选择：新建对话重问 / 覆盖本次对话。
+  const [reaskFor, setReaskFor] = useState<ChatMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmRewind) return;
+    const timer = window.setTimeout(() => setConfirmRewind(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmRewind]);
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -461,6 +474,31 @@ export default function Chat() {
     }
   };
 
+  /** 用会话详情同步本地消息、子 Agent、轨迹缓存与工作流绑定。 */
+  const applyDetail = useCallback((detail: ConversationDetail) => {
+    // Enrich assistant turns with their question so feedback keeps the query
+    // even when the rating is submitted from history.
+    const enriched = detail.messages.map((m, i) => {
+      if (m.role !== "assistant" || i === 0) return m;
+      const prev = detail.messages[i - 1];
+      return prev.role === "user" ? { ...m, query: prev.content } : m;
+    });
+    setMessages(enriched);
+    const grouped: Record<string, SubAgentRun[]> = {};
+    for (const run of detail.subagents ?? []) {
+      if (!run.message_id) continue;
+      (grouped[run.message_id] ??= []).push(run);
+    }
+    setSubagents(grouped);
+    setWorkflowID(detail.conversation.workflow_id ?? "");
+    setWorkflowLocked(true);
+    // 回退后同步丢弃已删除消息的客户端轨迹缓存。
+    const keep = new Set(enriched.map((m) => m.id));
+    setTraces((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([id]) => keep.has(id))),
+    );
+  }, []);
+
   const openConversation = async (id: string) => {
     if (id === activeId) return;
     setActiveId(id);
@@ -470,26 +508,11 @@ export default function Chat() {
     setActiveMessageId(null);
     setTrajectoryOpen(false);
     setCatalogOpen(false);
+    setConfirmRewind(null);
     resetStage();
     setLoading(true);
     try {
-      const detail = await getConversation(id);
-      // Enrich assistant turns with their question so feedback keeps the query
-      // even when the rating is submitted from history.
-      const enriched = detail.messages.map((m, i) => {
-        if (m.role !== "assistant" || i === 0) return m;
-        const prev = detail.messages[i - 1];
-        return prev.role === "user" ? { ...m, query: prev.content } : m;
-      });
-      setMessages(enriched);
-      const grouped: Record<string, SubAgentRun[]> = {};
-      for (const run of detail.subagents ?? []) {
-        if (!run.message_id) continue;
-        (grouped[run.message_id] ??= []).push(run);
-      }
-      setSubagents(grouped);
-      setWorkflowID(detail.conversation.workflow_id ?? "");
-      setWorkflowLocked(true);
+      applyDetail(await getConversation(id));
     } catch (e) {
       setMessages([]);
       setError(e instanceof Error ? e.message : String(e));
@@ -511,11 +534,12 @@ export default function Chat() {
     setTraces({});
     setSubagents({});
     setCatalogOpen(false);
+    setConfirmRewind(null);
     resetStage();
   };
 
-  const send = async () => {
-    const text = input.trim();
+  /** 发送一条提问；重新问答时可直接复用同一段文本。 */
+  const submit = async (text: string, conversationId?: string) => {
     if (!text || sending) return;
 
     const streamId = `${STREAMING_ID}-${Date.now()}`;
@@ -526,7 +550,6 @@ export default function Chat() {
     setError(null);
     setPhase("intent");
     setStageMessageId(streamId);
-    setInput("");
     setActiveMessageId(streamId);
     setTraces((prev) => ({
       ...prev,
@@ -571,7 +594,7 @@ export default function Chat() {
     };
 
     try {
-      await chatStream(text, activeId ?? undefined, {
+      await chatStream(text, conversationId ?? activeId ?? undefined, {
         onIntent: (info) => {
           intentLabel = info.intent;
           setPhase(info.need_retrieval ? "retrieve" : "generate");
@@ -759,6 +782,10 @@ export default function Chat() {
             current === streamId ? res.message_id : current,
           );
           void refreshConversations();
+          // 用服务端详情替换本地临时消息 id，保证「重新问答 / 回退」可用。
+          void getConversation(res.conversation_id)
+            .then((detail) => applyDetail(detail))
+            .catch(() => undefined);
         },
       }, kbID, workflowID);
     } catch (e) {
@@ -774,6 +801,58 @@ export default function Chat() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
+    }
+  };
+
+  /** 输入框发送入口：清空草稿后复用 submit。 */
+  const send = () => {
+    const text = input.trim();
+    if (!text || sending) return;
+    setInput("");
+    void submit(text);
+  };
+
+  /** 新建对话重问：先把本轮之前的上下文 fork 到新会话，再重新生成。 */
+  const reaskInNewChat = async (question: ChatMessage) => {
+    if (!activeId || sending) return;
+    setActiveMessageId(null);
+    try {
+      const detail = await forkConversation(activeId, question.id);
+      const forkedId = detail.conversation.id;
+      setActiveId(forkedId);
+      applyDetail(detail);
+      resetStage();
+      void refreshConversations();
+      await submit(question.content, forkedId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** 从本轮重新问答：回退本轮及之后的记录，再用同一个问题重新生成。 */
+  const reaskTurn = async (question: ChatMessage) => {
+    if (!activeId || sending) return;
+    setActiveMessageId(null);
+    try {
+      applyDetail(await truncateConversation(activeId, question.id));
+      resetStage();
+      await submit(question.content);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** 回退本轮对话及产物：删除本轮及之后的消息与子 Agent 记录，问题放回输入框。 */
+  const rollbackTurn = async (question: ChatMessage) => {
+    if (!activeId || sending) return;
+    setActiveMessageId(null);
+    try {
+      applyDetail(await truncateConversation(activeId, question.id));
+      resetStage();
+      setInput(question.content);
+      void refreshConversations();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -1021,7 +1100,7 @@ export default function Chat() {
                 return (
                   <div
                     key={msg.id}
-                    className={`flex ${isAssistant ? "justify-start" : "justify-end"}`}
+                    className={`group flex ${isAssistant ? "justify-start" : "justify-end"}`}
                   >
                     <div
                       onClick={isAssistant ? () => setActiveMessageId(msg.id) : undefined}
@@ -1050,6 +1129,46 @@ export default function Chat() {
                       ) : (
                         <div className="whitespace-pre-wrap">{msg.content}</div>
                       )}
+
+                      {!isAssistant &&
+                        activeId &&
+                        !sending &&
+                        !msg.id.startsWith("local-") &&
+                        !msg.id.startsWith(STREAMING_ID) && (
+                          <div className="mt-1.5 flex items-center justify-end gap-1.5 border-t border-white/10 pt-1.5 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setReaskFor(msg);
+                              }}
+                              title="选择在新对话或当前对话中重新回答本轮"
+                              className="rounded-full border border-white/15 px-2 py-0.5 text-[9px] text-slate-300 transition hover:border-accent/50 hover:text-accent"
+                            >
+                              从本轮重新问答
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                if (confirmRewind === msg.id) {
+                                  setConfirmRewind(null);
+                                  void rollbackTurn(msg);
+                                  return;
+                                }
+                                setConfirmRewind(msg.id);
+                              }}
+                              title="删除本轮及之后的对话、回答与子 Agent 产物（需再次点击确认）"
+                              className={`rounded-full border px-2 py-0.5 text-[9px] transition ${
+                                confirmRewind === msg.id
+                                  ? "border-rose-400/60 bg-rose-500/10 text-rose-300"
+                                  : "border-white/15 text-slate-300 hover:border-rose-400/50 hover:text-rose-300"
+                              }`}
+                            >
+                              {confirmRewind === msg.id ? "确认回退？" : "回退本轮"}
+                            </button>
+                          </div>
+                        )}
 
                       {isAssistant && citations.length > 0 && (
                         <div className="mt-2.5 space-y-1 border-t border-white/5 pt-2 lg:hidden">
@@ -1406,6 +1525,63 @@ export default function Chat() {
               onClose={() => setTrajectoryOpen(false)}
             />
           </section>
+        )}
+
+        {reaskFor && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            onClick={() => setReaskFor(null)}
+            role="presentation"
+          >
+            <div
+              className="w-[min(92vw,400px)] rounded-2xl border border-white/10 bg-ink-900 p-4 shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+              role="dialog"
+              aria-label="选择重新回答方式"
+            >
+              <p className="text-sm font-medium text-slate-100">重新回答本轮问题</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                可以带着本轮之前的上下文开一个新对话重问，也可以直接覆盖当前对话。
+              </p>
+              <div className="mt-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const question = reaskFor;
+                    setReaskFor(null);
+                    void reaskInNewChat(question);
+                  }}
+                  className="w-full rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-left transition hover:bg-accent/15"
+                >
+                  <span className="block text-[12px] text-slate-100">新建对话重问</span>
+                  <span className="mt-0.5 block text-[9px] text-slate-500">
+                    复制本轮之前的上下文到新会话，原对话保持不变
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const question = reaskFor;
+                    setReaskFor(null);
+                    void reaskTurn(question);
+                  }}
+                  className="w-full rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-left transition hover:bg-rose-500/15"
+                >
+                  <span className="block text-[12px] text-slate-100">覆盖本次对话</span>
+                  <span className="mt-0.5 block text-[9px] text-slate-500">
+                    删除本轮及之后的对话与子 Agent 产物，再重新生成
+                  </span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReaskFor(null)}
+                className="mt-3 w-full rounded-lg border border-white/10 px-3 py-1.5 text-[10px] text-slate-400 transition hover:bg-white/5"
+              >
+                取消
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

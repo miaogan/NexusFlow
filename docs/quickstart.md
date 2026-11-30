@@ -67,7 +67,7 @@ LLAMAINDEX_LIGHTRAG_EMBEDDING_DIM=1024   # 与 Embedding 模型维度一致
 | 2 | 文件管理 | 切换「示例知识库」，上传一个 PDF/Markdown，观察任务状态 |
 | 3 | 任务中心 | 打开任务详情，确认解析完成、可读取 layout 与图片 |
 | 4 | 检索测试 | 勾选 vector + bm25 + graph，查看融合结果与 `meta.retriever` |
-| 5 | 智能问答 | 提问“NexusFlow 的混合检索包含哪些召回路由？”，点击引用跳转 |
+| 5 | 智能问答 | 提问“NexusFlow 的混合检索包含哪些召回路由？”，点击引用跳转；页头「轨迹 → 调试」可查看运行图与步骤回放 |
 | 6 | 工作流编排 | 从节点库拖入节点，校验并运行；或直接用下方示例 DAG |
 | 7 | 审批中心 | 运行 `approval-gate.json`，批准后观察运行恢复 |
 
@@ -76,6 +76,8 @@ LLAMAINDEX_LIGHTRAG_EMBEDDING_DIM=1024   # 与 Embedding 模型维度一致
 - NexusFlow 的混合检索包含哪些召回路由？
 - 删除文档时会清理哪些数据？
 - API Key 被吊销后多久生效？
+
+想体验子 Agent 调试：种子脚本会注册沙箱 SubAgent `demo.chart`，提问「请调用 demo.chart 技能，把 3、5、8 生成一张柱状图」后打开「轨迹 → 调试」，即可看到 `⟳` 节点下的两轮内部循环与工具调用。
 
 ## 4. API 走一遍
 

@@ -108,3 +108,9 @@ class ConversationDetail(BaseModel):
     conversation: ConversationSummary
     messages: list[MessageOut] = Field(default_factory=list)
     subagents: list[SubAgentRun] = Field(default_factory=list)
+
+
+class ConversationForkRequest(BaseModel):
+    """Fork a conversation at a message: copy only the messages before it."""
+
+    message_id: str = Field(min_length=1, max_length=64)

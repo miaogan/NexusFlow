@@ -243,3 +243,29 @@ func (g *Gateway) getConversation(c *gin.Context) {
 	}
 	g.proxyRAG(c, http.MethodGet, "/v1/conversations/"+url.PathEscape(c.Param("id")), nil)
 }
+
+// truncateConversation deletes the given message and everything after it, so
+// the console can re-ask from a turn or roll that turn (and its products) back.
+func (g *Gateway) truncateConversation(c *gin.Context) {
+	if !g.requireRAG(c) {
+		return
+	}
+	path := "/v1/conversations/" + url.PathEscape(c.Param("id")) +
+		"/messages/" + url.PathEscape(c.Param("messageId"))
+	g.proxyRAG(c, http.MethodDelete, path, nil)
+}
+
+// forkConversation copies the messages before a turn into a new conversation so
+// the console can re-ask that turn without touching the original chat.
+func (g *Gateway) forkConversation(c *gin.Context) {
+	if !g.requireRAG(c) {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxChatBodyBytes))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "read body: " + err.Error()})
+		return
+	}
+	path := "/v1/conversations/" + url.PathEscape(c.Param("id")) + "/fork"
+	g.proxyRAG(c, http.MethodPost, path, body)
+}

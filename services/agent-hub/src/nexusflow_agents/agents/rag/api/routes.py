@@ -11,6 +11,7 @@ from nexusflow_agents.agents.rag.schemas import (
     ChatRequest,
     ChatResponse,
     ConversationDetail,
+    ConversationForkRequest,
     ConversationListResponse,
 )
 from nexusflow_agents.agents.rag.services.chat import ChatService
@@ -131,6 +132,54 @@ async def get_conversation(
     try:
         return await run_in_threadpool(
             service.get_conversation, tenant_id, user_id, conversation_id
+        )
+    except ConversationNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/conversations/{conversation_id}/messages/{message_id}",
+    response_model=ConversationDetail,
+)
+async def truncate_conversation(
+    conversation_id: str,
+    message_id: str,
+    request: Request,
+    service: ChatService = Depends(service_dep),
+) -> ConversationDetail:
+    """回退：删除指定消息及其后的对话与子 Agent 产物，返回剩余会话。"""
+    tenant_id, user_id, _ = caller_identity(request)
+    try:
+        return await run_in_threadpool(
+            service.truncate_conversation,
+            tenant_id,
+            user_id,
+            conversation_id,
+            message_id,
+        )
+    except ConversationNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post(
+    "/conversations/{conversation_id}/fork",
+    response_model=ConversationDetail,
+)
+async def fork_conversation(
+    conversation_id: str,
+    body: ConversationForkRequest,
+    request: Request,
+    service: ChatService = Depends(service_dep),
+) -> ConversationDetail:
+    """新建对话重问：把该消息之前的消息复制到新会话，原会话不变。"""
+    tenant_id, user_id, _ = caller_identity(request)
+    try:
+        return await run_in_threadpool(
+            service.fork_conversation,
+            tenant_id,
+            user_id,
+            conversation_id,
+            body.message_id,
         )
     except ConversationNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

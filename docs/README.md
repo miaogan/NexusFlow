@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 首次体验 | [快速上手](./quickstart.md) | 10 分钟启动、导入示例数据、走通上传→检索→问答→工作流→审批 |
 | 业务/运营 | [用户使用指南](./user-guide.md) | 控制台各页面、知识库与权限、检索问答、审批、API Key、Webhook、连接器、常见问题 |
+| 调试/排障 | [用户使用指南 · 智能问答](./user-guide.md#33-智能问答) | 运行轨迹坞、调试画布、步骤回放、子 Agent 内部循环、上下文统计、重新问答与回退 |
 | 集成开发 | [用户使用指南 · API 速查](./user-guide.md#4-api-速查) | 认证方式、接口清单、OpenAI 兼容端点、Webhook 签名 |
 | 运维/SRE | [部署指南](./deployment.md) | Kubernetes 部署、HPA、存储、沙箱后端、功能开关与回滚 |
 | 架构评审 | [系统架构](./architecture.md) | 服务边界、数据流、检索与 Agent 调度设计 |
@@ -24,5 +25,6 @@
 ## 文档维护约定
 
 - 用户可见的行为、权限、默认开关发生变化时，同步更新 `user-guide.md` 与 `quickstart.md`。
+- 新增网关端点、持久化字段或调试能力时，同步根 [`README.md`](../README.md) 的接口表、Agent Hub 协议与「当前实现边界」。
 - 新增示例或调整示例目录结构时，更新 `examples/demo/README.md`。
 - 发布前运行 `python scripts/e2e_demo.py --output docs/e2e-evidence.md` 刷新证据。

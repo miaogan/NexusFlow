@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from nexusflow_agents.agents.rag.services.store import InMemoryConversationStore
 
 
@@ -88,6 +90,77 @@ def test_subagent_runs_are_recorded_and_listed() -> None:
     assert rows[0]["agent"] == "translator"
     # Unknown conversations simply have no lineage.
     assert store.list_subagents("missing") == []
+
+
+def test_truncate_drops_turn_and_lineage() -> None:
+    store = InMemoryConversationStore()
+    conv = store.create("t1", "u1", "question")
+    store.append(conv["id"], "user", "q1", [])
+    answer = store.append(conv["id"], "assistant", "a1", [])
+    store.record_subagent(
+        conv["id"],
+        answer["id"],
+        "translate",
+        "translator",
+        "done",
+        "2026-01-01T00:00:00+00:00",
+        None,
+        10,
+    )
+    second = store.append(conv["id"], "user", "q2", [])
+    store.append(conv["id"], "assistant", "a2", [])
+    store.set_summary(conv["id"], "old summary", 3)
+
+    result = store.truncate(conv["id"], second["id"])
+
+    assert result == {"removed_messages": 2, "message_count": 2}
+    detail = store.get("t1", "u1", conv["id"])
+    assert detail is not None
+    assert [m["content"] for m in detail["messages"]] == ["q1", "a1"]
+    # 摘要覆盖了被删消息，回退后必须丢弃。
+    assert detail["summary"] == ""
+    assert detail["summary_count"] == 0
+    # 第一轮的子 Agent 产物保留，第二轮的不存在。
+    assert [row["skill"] for row in store.list_subagents(conv["id"])] == ["translate"]
+
+    with pytest.raises(KeyError):
+        store.truncate(conv["id"], "missing")
+
+
+def test_fork_copies_prefix_and_lineage() -> None:
+    store = InMemoryConversationStore()
+    conv = store.create("t1", "u1", "q1", "kb-x", "wf-1")
+    store.append(conv["id"], "user", "q1", [])
+    answer = store.append(conv["id"], "assistant", "a1", [])
+    store.record_subagent(
+        conv["id"],
+        answer["id"],
+        "translate",
+        "translator",
+        "done",
+        "2026-01-01T00:00:00+00:00",
+        None,
+        10,
+    )
+    target = store.append(conv["id"], "user", "q2", [])
+    store.append(conv["id"], "assistant", "a2", [])
+
+    forked_id = store.fork("t1", "u1", conv["id"], target["id"])
+
+    assert forked_id != conv["id"]
+    forked = store.get("t1", "u1", forked_id)
+    assert forked is not None
+    assert [m["content"] for m in forked["messages"]] == ["q1", "a1"]
+    assert forked["kb_id"] == "kb-x"
+    assert forked["workflow_id"] == "wf-1"
+    assert [row["skill"] for row in store.list_subagents(forked_id)] == ["translate"]
+    # 原会话完整保留。
+    original = store.get("t1", "u1", conv["id"])
+    assert original is not None
+    assert len(original["messages"]) == 4
+
+    with pytest.raises(KeyError):
+        store.fork("t1", "u1", conv["id"], "missing")
 
 
 def test_list_filters_by_knowledge_base() -> None:

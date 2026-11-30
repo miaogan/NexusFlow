@@ -4,6 +4,8 @@
 
 将 PDF / Word / TXT 等异构文件加工为可检索的向量与索引，提供多路召回、RRF 融合、Cross-Encoder 重排与自定义代码节点能力，服务下游 RAG 与语义检索场景。
 
+控制台内置**运行轨迹调试器**：一次问答的检索、模型、工具与子 Agent 内部循环都能在运行图里回放，配合上下文统计排查链路问题。
+
 完整设计见 [docs/architecture.md](docs/architecture.md)（系统架构设计文档 V4.0）。
 
 **文档导航**：[快速上手](docs/quickstart.md) · [用户使用指南](docs/user-guide.md) · [文档中心](docs/README.md) · [部署与运维](docs/deployment.md) · [系统架构](docs/architecture.md) · [项目海报](docs/poster.html)
@@ -111,7 +113,7 @@ flowchart TB
 .
 ├── proto/vectorization/v1/        # Protobuf 契约（跨语言唯一事实来源）
 ├── backend/
-│   ├── cmd/                       # 9 个可执行入口（含单进程 dev-all）
+│   ├── cmd/                       # 10 个可执行入口（9 个服务 + dev-all）
 │   ├── internal/
 │   │   ├── gateway/               # 鉴权、限流、HTTP 路由
 │   │   ├── workflow/              # DAG 校验、拓扑调度、节点注册
@@ -140,6 +142,19 @@ flowchart TB
 ├── docs/schema_enterprise_v1_1_to_1_5.sql  # 企业版增量 DDL
 └── Makefile
 ```
+
+## 控制台与运行时调试
+
+`web/` 是 React + TypeScript 控制台，除知识库、文件、任务、检索、工作流、审批、审计、连接器、反馈、API Key、Webhook 等页面外，智能问答页提供完整的运行时调试能力：
+
+- **三段视图**：页头「对话 / 轨迹 / 上下文」互斥切换。轨迹以页面底部坞展开（可拖高、最大化、关闭），上下文以右侧侧栏展示 KPI、token 构成、耗时分解与 128K 窗口占用。
+- **双视图**：坞内「轨迹」是时间轴 + 虚拟滚动事件表；「调试」是工作流编排式画布（React Flow）。
+- **运行图**：每轮一行从左到右展开，超长自动换行；主链跨轮首尾相连。子 Agent 调用显示为带 `⟳` 的节点，其内部步骤按 `round` 分轮包进「内部循环」框，轮间「下一轮」、末轮回边「⟳ 循环」形成闭环。
+- **步骤回放**：`STEP n/N` + 播放 / 滑块，游标会走进子 Agent 内部循环，逐格点亮内部节点与循环框；右侧检查器同步展示当前步骤、运行状态（本步变化高亮）、节点详情与检查点（时间旅行）。
+- **画布编辑**：主节点、循环框、内部步骤都可拖动微调（拖子 Agent 节点会带动循环框）；右上角「美化」重置布局并适配，整图过小时自动聚焦循环框，可在「循环 / 全览」间切换。
+- **重问与回退**：用户消息支持「从本轮重新问答」（新建对话重问 / 覆盖本次对话）与「回退本轮」（删除本轮及之后的消息与子 Agent 产物，并把问题回填输入框）。
+
+> 子 Agent 的内部步骤需要由其响应上报（协议见 [Agent Hub · 子 Agent 内部步骤](#子-agent-内部步骤)）；未上报时调试器只展示调用窗口与沙箱执行元数据。
 
 ## 快速开始
 
@@ -203,7 +218,7 @@ make web-dev        # http://localhost:5173
 | 文件管理 | `/files` | 按知识库上传、上传前选择处理工作流、查看状态、级联删除与重建索引（viewer 只读） |
 | 任务中心 | `/tasks` | 任务列表、状态过滤、自动轮询、详情 |
 | 检索测试 | `/search` | 向量 / BM25 / 图谱多路召回、topK / 最终 TopN / 重排参数、赞/踩反馈与链路分解 |
-| 智能问答 | `/chat` | 多轮 RAG 问答、每会话选择工作流、过程节点、引用跳转、历史会话分页 |
+| 智能问答 | `/chat` | 多轮 RAG 问答、每会话选择工作流、引用跳转、历史会话分页；运行轨迹坞（轨迹 / 调试）、步骤回放、子 Agent 内部循环、上下文统计、重新问答与回退 |
 | SubAgent 管理 | `/subagents` | 自定义 HTTP / Sandbox Agent 的注册、技能声明、在线调试（需 `user:read`，写操作需 `user:write`） |
 | 用户管理 | `/users` | 用户 CRUD、角色与权限点管理（需 `user:read`） |
 | 反馈审阅 | `/feedback` | 正/负反馈与“仅看纠错”筛选、问题与回答回看、人工纠错与引用片段（需 `user:read`） |
@@ -217,7 +232,7 @@ make web-dev        # http://localhost:5173
 
 访问控制台会跳转 `/login`：用种子管理员 `admin / admin123` 登录，或自助注册（默认 viewer 角色），也可点"以匿名身份浏览"（需 `ALLOW_ANONYMOUS=true`）。登录后右上角显示当前身份、知识库切换器与当前库角色（管理员/编辑者/只读），导航按权限动态显示：拥有 `user:read` 可见"SubAgent 管理"、"反馈审阅"与"用户管理"，`kb:write` 可见"数据连接器"，`workflow:run` 可见"审批中心"，`trace:read` 可见"审计日志"，`apikey:write` / `webhook:write` 分别可见"API Key"与"Webhook"。SubAgent 页面写操作需 `user:write`，且 Hub 需开启 `AGENT_HUB_DYNAMIC_REGISTRATION`。知识库管理员可在"管理"弹窗中改名、删除与授权成员。
 
-首次体验可一键导入示例数据（知识库、三篇文档、演示账号、API Key 与示例工作流）：
+首次体验可一键导入示例数据（知识库、三篇文档、演示账号、API Key、示例工作流与 `demo.chart` 沙箱 SubAgent）：
 
 ```bash
 python scripts/seed_demo_data.py
@@ -402,15 +417,42 @@ flowchart LR
 - **星型调度**：Hub 按 capability（`intent.classify` / `summary.compact` / `memory.recall` / `memory.extract`）从注册表选择 Agent；支持 `local` 进程内执行与 `http` 远程 worker、优先级、超时、健康摘除、故障转移和运行时注册。`AGENT_HUB_MODE=local|remote|hybrid` 控制拓扑。
 - **自定义 SubAgent**：`POST /v1/agents` 注册租户级 Agent（需 `AGENT_HUB_DYNAMIC_REGISTRATION=true`），支持 `kind=http` 与 `kind=sandbox`；注册表以 `(tenant_id, name)` 隔离，内置 Agent 为全局共享；`AGENT_HUB_REGISTRY_DRIVER=postgres` 时持久化到 `custom_agents` 并在启动时自动加载，`GET /v1/agents` / `GET|DELETE /v1/agents/{name}` 均按 `x-tenant-id` 限定。
 - **Sandbox SubAgent**：`kind=sandbox` 将 `{code,runtime,timeout_seconds,packages}` 存入注册表，由 `SandboxAgentExecutor` 经 Gateway `/v1/sandbox/execute` 执行；调用入口 `POST /v1/agents/{name}/call` 透传用户 Bearer，实际运行仍要求 `sandbox:execute`，代码上限 64KB、超时上限 60s，列表只返回脱敏元数据。
-- **动态技能路由**：自定义 Agent 可声明 `skills`（如 `expense.approval`）；Intent 节点接收该租户的可用技能（`GET /v1/skills`），返回 `intent=skill` 与技能名；Chat 直接调用对应 SubAgent，失败/技能不存在时自动回退 RAG。SSE 增加 `intent.skill` 与 `stage(skill)` 事件。
+- **动态技能路由**：自定义 Agent 可声明 `skills`（如 `expense.approval`）；Intent 节点接收该租户的可用技能（`GET /v1/skills`），返回 `intent=skill` 与技能名；Chat 直接调用对应 SubAgent，失败/技能不存在时自动回退 RAG。SSE 增加 `intent.skill` 与 `stage(skill)` 事件。子 Agent 响应中的内部步骤会随运行记录持久化到 `rag_subagents.steps`，供控制台调试器还原内部循环。
 - **身份联动**：网关校验 JWT 后将 `x-tenant-id` / `x-user-id` / `Authorization` 透传给 agent-hub；会话与消息按「租户 + 用户」隔离，匿名调用者落在 `default/anonymous`。
-- **意图路由**：Hub 调用 `intent.classify` 做 `knowledge_qa | chitchat | clarify` 分类；`chitchat` / `clarify` 跳过检索直接回答，Agent 不可用时降级为知识问答。
+- **意图路由**：Hub 调用 `intent.classify` 做 `knowledge_qa | chitchat | clarify | skill` 分类；`chitchat` / `clarify` 跳过检索直接回答，`skill` 交给技能路由，Agent 不可用时统一降级为知识问答。
 - **上下文压缩**：会话超出 `RAG_MAX_HISTORY` 时，Hub 调用 `summary.compact` 生成滚动摘要并写入 `rag_conversations.summary`；失败时改回原文窗口，仅损失上下文、不影响正确性。
 - **长期记忆**：Hub 调用 `memory.recall` 按「租户 + 用户」召回 top-k 注入 prompt；回答落库后通过 Hub 有界后台池提交 `memory.extract`。记忆正文在 Postgres，向量在 Qdrant。
 - **检索复用**：agent-hub 通过 `RAG_GATEWAY_URL` 调用网关 `/v1/search`，复用统一的多路召回 + RRF + 重排链路与 trace。
 - **LangGraph 生成**：`retrieve → generate` 两节点状态图；配置 `RAG_LLM_BASE_URL` + `RAG_LLM_API_KEY` 时调用大模型，未配置时降级为抽取式片段摘要。
 - **SSE 契约兼容**：`/v1/chat/stream` 仍推送 `stage(intent) → intent → stage(retrieve) → sources → stage(generate) → token* → done`；命中技能时插入 `stage(skill)`，`intent` 事件携带 `skill`；开启推理后新增 `stage(reasoning)` / `tool_call` / `tool_result` / `approval_required`，旧事件语义不变。
-- **会话存储**：`RAG_DATABASE_URL` 指向 Postgres 时持久化到 `rag_conversations` / `rag_messages`；为空则使用进程内存储。
+- **会话存储**：`RAG_DATABASE_URL` 指向 Postgres 时持久化到 `rag_conversations` / `rag_messages` / `rag_subagents`（含 `steps` JSONB 内部步骤）；为空则使用进程内存储。
+
+### 子 Agent 内部步骤
+
+子 Agent（技能）可在响应里上报自己的执行步骤，控制台据此还原「内部循环」。支持的写法：
+
+- 顶层或 `output` 内的 `steps`，每项可带 `round`（轮次，默认 1）；
+- `rounds: [{round?, steps: [...]}, ...]` 按轮嵌套；
+- OpenAI 风格 `tool_calls`（视为第 1 轮）。
+
+```json
+{
+  "answer": "已生成柱状图",
+  "steps": [
+    {"round": 1, "label": "分析数据", "status": "done", "detail": "3 个数据点"},
+    {"round": 1, "label": "chart.probe", "kind": "tool", "status": "done",
+     "tool": {"name": "chart.probe", "args": {"series": [1, 2, 3]}, "result": "range 1-3"}},
+    {"round": 2, "label": "chart.render", "kind": "tool", "status": "done",
+     "tool": {"name": "chart.render", "args": {"type": "bar", "series": [1, 2, 3]},
+              "result": "rendered 3 bars"}, "duration_ms": 12}
+  ]
+}
+```
+
+- 字段：`round / label / kind(step|tool) / status(done|running|error|skipped) / detail / duration_ms / tool{name,args,result}`；单个响应最多保留 24 步，文本字段超长会截断。
+- `answer` 输出会自动剔除 `steps` / `tool_calls` / `rounds`，不影响用户看到的回答。
+- 沙箱型 SubAgent 未上报步骤时，以「沙箱执行（runtime · sandbox_id）」补一条，保证调试器至少能看到一次内部执行。
+- 存储位置：`rag_subagents.steps`；会话详情接口原样返回，控制台按 `round` 渲染轮次、工具徽标与闭环回边。
 
 ### 工具调用、双向联动、MCP 与人机协同
 
@@ -518,15 +560,18 @@ MEMORY_EMBEDDING_MODEL=text-embedding-3-small
 | POST | `/v1/chat` | `search:use` | 提问 `{message, conversation_id?, top_k?, kb_id?}`，返回答案 + 引用 |
 | POST | `/v1/chat/stream` | `search:use` | 同上，SSE 流式返回过程事件与回答 |
 | GET | `/v1/conversations` | `search:use` | 当前用户的会话列表（分页） |
-| GET | `/v1/conversations/:id` | `search:use` | 会话详情（消息 + 引用） |
+| GET | `/v1/conversations/:id` | `search:use` | 会话详情（消息 + 引用 + 子 Agent 运行及其内部 `steps`） |
+| DELETE | `/v1/conversations/:id/messages/:messageId` | `search:use` | 回退到该消息之前：删除该消息及之后的消息与子 Agent 产物，返回剩余会话 |
+| POST | `/v1/conversations/:id/fork` | `search:use` | 新建对话重问：把该消息之前的对话（含子 Agent 记录）复制到新会话，原会话不变 |
 
 ### 多智能体路线
 
 | 阶段 | Agent | 内容 | 状态 |
 | --- | --- | --- | --- |
-| P1 | `intent`（默认 in-process；拆分 :8002） | 意图识别与路由（`knowledge_qa / chitchat / clarify`），LLM + 规则降级 | 已完成 |
+| P1 | `intent`（默认 in-process；拆分 :8002） | 意图识别与路由（`knowledge_qa / chitchat / clarify / skill`），LLM + 规则降级 | 已完成 |
 | P2 | `summary`（默认 in-process；拆分 :8003） | 上下文总结、自动压缩（滚动摘要 + 最近 N 轮），按字符预算裁剪 | 已完成 |
 | P3 | `memory`（默认 in-process；拆分 :8004） | 长期记忆抽取、去重合并、召回注入；Postgres 正文 + Qdrant 向量 | 已完成 |
+| P4 | 租户自定义 SubAgent（`skill`） | 动态技能路由、HTTP / Sandbox 执行、内部 `steps` 溯源与调试器可视化 | 已完成 |
 
 约定：
 
@@ -653,10 +698,13 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 ```bash
 make proto         # 重新生成 Go protobuf / gRPC 代码
 make build         # 编译全部 Go 包
-make test          # Go + Python 测试
+make test          # Go + Python + Agent Hub + 离线评测脚本测试
 make vet           # go vet
+make web-dev       # 控制台开发模式（Vite，:5173）
 make web-build     # 前端类型检查与生产构建
 make up / down     # 容器编排启停
+make seed-demo     # 导入示例知识库、账号、API Key 与 demo.chart SubAgent
+make e2e-demo      # 全流程验证并刷新 docs/e2e-evidence.md
 ```
 
 ## 持续集成（GitHub Actions）
@@ -680,6 +728,7 @@ make up / down     # 容器编排启停
 - 设计文档中的 NL2SQL 章节已落地为 `nl2sql` 工作流节点（只读 SQL 护栏 + 可选 LLM 生成）；LightRAG 图谱检索已落地为 `graph` 召回路由：LlamaIndex 提供 `/v1/graph/extract` 抽取接口与 `/v1/search` 的 graph 子路由（配置 `LLAMAINDEX_LLM_*` 时用 LLM 抽取实体/关系，否则或调用失败时自动退化为共现词图），Go 侧 `LlamaIndexRetriever` 将三路结果统一接入 RRF。长期记忆与 intent / summary 已合并到 `agent-hub`（默认 in-process，可用 `ROLE` 拆分）：记忆正文在 Postgres，向量在 Qdrant，两者职责分离。（可观测性 / Langfuse 导出与 dev trace viewer 已实现，见上节。）
 - 用户与角色支持三种存储：`memory`（dev-all 单进程默认）、`redis`（`IDENTITY_DRIVER=redis`）与 `postgres`（`IDENTITY_DRIVER=postgres` + `IDENTITY_DATABASE_URL`），后两者供独立部署的 Auth / User 服务跨进程共享；postgres 启动时自动建表并复用内置角色种子。Compose 真机冒烟已验证自动建表、种子管理员登录及 Gateway 身份读取。
 - 登出通过令牌吊销名单即时生效：JWT 携带 `jti`，登出时将该 id 写入 `TOKEN_BLACKLIST_DRIVER`（`memory` 单进程 / `redis` 供 gateway 与 auth-service 共享）并设置剩余有效期 TTL；网关在每次鉴权时拦截已吊销的 access token，auth-service 在 validate/refresh 时拒绝已吊销的 refresh token。Redis 不可用时自动降级为内存名单并告警。
+- 运行轨迹的细粒度阶段计时与 tool 事件来自当前前端的流式会话；重新打开历史会话时按消息重建粗粒度大纲（意图 / 检索 / 生成），只有子 Agent 的调用窗口与内部 `steps` 来自持久化记录。子 Agent 未上报 `steps` 时，调试器无法展开其内部循环，只能显示调用窗口与沙箱执行元数据。
 - 工具调用、审批、审计与工作流运行状态默认仍为进程内实现（`ToolService` / `ApprovalService` / `AuditLog` / `MemoryRunStore`），重启会丢失；生产多副本按需开启 `AGENT_HUB_APPROVAL_DRIVER=postgres`、`AGENT_HUB_AUDIT_DRIVER=postgres`（`AGENT_HUB_STATE_DATABASE_URL`）与 `WORKFLOW_RUN_STORE_DRIVER=postgres`（`WORKFLOW_RUN_DATABASE_URL`），分别落库 `agent_approvals` / `audit_logs` 与 `workflow_executions` / `workflow_approvals`。`audit_logs` 建议按月分区并配置保留策略。
 - MCP 支持 Streamable HTTP（`POST /mcp`，可返回 JSON 或单次 SSE；`GET /mcp` 通知流；`DELETE /mcp` 结束会话）、旧版 HTTP+SSE（`GET /mcp/sse` + `POST /mcp/messages`）与 stdio（`python -m nexusflow_agents.mcp.stdio`），均复用同一套分发：`initialize`、`tools/list|call`、`resources/list|templates/list|read|subscribe|unsubscribe`、`prompts/list|get`。资源为只读视图（`nexusflow://agents`、`nexusflow://skills`、`nexusflow://tools` 及单条模板），订阅后由 `GET /mcp` 轮询快照并推送 `notifications/resources/updated`，资源目录变化时推送 `notifications/resources/list_changed`；提示词为 Hub 内置模板（`rag_answer` / `summarize` / `intent_classify`）。`AGENT_HUB_MCP_SESSION_DRIVER=postgres` 时会话存在性/租户/订阅写入共享 `mcp_sessions`，跨副本可续接同一会话（SSE 流仍绑定当前副本），并按 `AGENT_HUB_MCP_SESSION_TTL_SECONDS` 清理空闲会话；默认 memory 驱动为单副本模式。外部工具默认 `risk=external` 且需审批，`sandbox.execute` 默认不通过 MCP 暴露（`AGENT_HUB_MCP_ALLOW_SANDBOX` 显式开启）。
 - 推理模式的生成轮按 token 增量下发，工具调用阶段的内容会被抑制；`tool_call` / `tool_result` 逐条下发，工具在独立线程执行并受 `AGENT_HUB_REASONING_TOOL_TIMEOUT_SECONDS` 限制，执行期间按 `AGENT_HUB_REASONING_TOOL_PROGRESS_SECONDS` 发送 `tool_progress`，超时发送 `tool_timeout` 并把失败结果交回模型。预算耗尽或工具异常回退普通生成时，最终回答仍以单个 `token` 事件下发。

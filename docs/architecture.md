@@ -154,6 +154,8 @@ Agent Hub 是 intent / summary / memory 的中心节点，Hub 与 Agent 构成�
 - **自定义 SubAgent**：`AgentSpec.tenant_id` 为空表示全局内置 Agent，自定义 Agent 以 `(tenant_id, name)` 注册且仅所属租户可解析；`/v1/agents` 提供租户内 CRUD，`AGENT_HUB_REGISTRY_DRIVER=postgres` 时启动幂等建表并从 `custom_agents` 加载。
 - **Sandbox SubAgent**：`kind=sandbox` 的 Agent 将 `{code, runtime, timeout_seconds, packages}` 存于 `custom_agents.sandbox`，由 `SandboxAgentExecutor` 通过 Gateway `/v1/sandbox/execute` 执行；运行请求透传用户 Bearer，仍受 `sandbox:execute` 约束，代码/入参有大小上限，列表仅返回脱敏元数据。
 - **动态技能路由**：自定义 Agent 通过 `skills` 声明可处理技能；`AgentRegistry.available_skills(tenant)` 汇总租户可见技能，Intent 节点输出 `intent=skill + skill`，`SkillRouter` 经 `Hub.call_skill` 选择该租户优先级最高的 Agent，失败回退 RAG。技能名与 Agent 名均受格式校验，避免注入与越权路由。
+- **子 Agent 运行溯源**：每次技能调用写入 `rag_subagents`（skill / agent / 状态 / 耗时 / token / 错误）；响应中的内部步骤（`steps` 每项可带 `round`，或 `rounds` / `tool_calls`）归一化后存入 `steps` JSONB，控制台调试器据此还原多轮内部循环与工具调用。沙箱型 Agent 未上报时以「沙箱执行」元数据补一条，保证至少可见一次内部执行。
+- **会话回退与分支**：`DELETE /v1/conversations/{id}/messages/{messageId}` 删除该消息及其后的消息与子 Agent 记录（摘要覆盖被删内容时丢弃摘要）；`POST /v1/conversations/{id}/fork` 把该消息之前的消息（含子 Agent 记录）复制到新会话，原会话保持不变，用于「新建对话重问」。
 - **控制台**：`/subagents` 页面经 Gateway 的 `/v1/agents` 与 `/v1/skills` 管理租户 Agent、声明技能并在线调用；读需 `user:read`，写需 `user:write`，写操作还受 Hub 的 `AGENT_HUB_DYNAMIC_REGISTRATION` 控制。
 - **部署形态**：默认 `ROLE=all`、`MODE=local` 单容器；`ROLE=intent|summary|memory` + `MODE=remote|hybrid` 支持拆分与回滚。
 

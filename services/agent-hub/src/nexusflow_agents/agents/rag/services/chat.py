@@ -1078,3 +1078,36 @@ class ChatService:
         return ConversationDetail(
             conversation=summary, messages=messages, subagents=subagents
         )
+
+    def truncate_conversation(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str,
+        message_id: str,
+    ) -> ConversationDetail:
+        """回退到某条消息之前：删除该消息及其后的对话、子 Agent 产物。"""
+        conv = self._store.get(tenant_id, user_id, conversation_id)
+        if conv is None:
+            raise ConversationNotFound("conversation not found")
+        if not any(item.get("id") == message_id for item in conv.get("messages", [])):
+            raise ConversationNotFound("message not found")
+        try:
+            self._store.truncate(conversation_id, message_id)
+        except KeyError as exc:
+            raise ConversationNotFound("message not found") from exc
+        return self.get_conversation(tenant_id, user_id, conversation_id)
+
+    def fork_conversation(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str,
+        message_id: str,
+    ) -> ConversationDetail:
+        """新建对话重问：复制该消息之前的对话到新会话，原会话保持不变。"""
+        try:
+            forked_id = self._store.fork(tenant_id, user_id, conversation_id, message_id)
+        except KeyError as exc:
+            raise ConversationNotFound("conversation or message not found") from exc
+        return self.get_conversation(tenant_id, user_id, forked_id)

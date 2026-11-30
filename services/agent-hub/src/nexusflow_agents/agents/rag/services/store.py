@@ -47,6 +47,20 @@ class ConversationStore(Protocol):
         usage: dict[str, int] | None = None,
     ) -> dict[str, Any]: ...
 
+    def truncate(self, conversation_id: str, message_id: str) -> dict[str, Any]:
+        """Deletes the given message and every later message (plus its lineage)."""
+        ...
+
+    def fork(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str,
+        message_id: str,
+    ) -> str:
+        """Copies the messages before ``message_id`` into a new conversation."""
+        ...
+
     def set_summary(
         self, conversation_id: str, summary: str, summary_count: int
     ) -> None: ...
@@ -230,6 +244,99 @@ class InMemoryConversationStore:
                 return
             conv["summary"] = summary
             conv["summary_count"] = summary_count
+
+    def truncate(self, conversation_id: str, message_id: str) -> dict[str, Any]:
+        with self._lock:
+            conv = self._conversations.get(conversation_id)
+            if conv is None:
+                raise KeyError(conversation_id)
+            messages = conv.get("messages", [])
+            index = next(
+                (i for i, item in enumerate(messages) if item.get("id") == message_id),
+                -1,
+            )
+            if index < 0:
+                raise KeyError(message_id)
+            removed = len(messages) - index
+            conv["messages"] = messages[:index]
+            kept = {item["id"] for item in conv["messages"]}
+            conv["subagents"] = [
+                run
+                for run in conv.get("subagents", [])
+                if not run.get("message_id") or run["message_id"] in kept
+            ]
+            # 摘要覆盖了被删消息时直接丢弃，避免把已回退的内容带进下一轮。
+            if int(conv.get("summary_count") or 0) > len(conv["messages"]):
+                conv["summary"] = ""
+                conv["summary_count"] = 0
+            conv["updated_at"] = _now()
+            return {"removed_messages": removed, "message_count": len(conv["messages"])}
+
+    def fork(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str,
+        message_id: str,
+    ) -> str:
+        with self._lock:
+            conv = self._conversations.get(conversation_id)
+            if (
+                conv is None
+                or conv["tenant_id"] != tenant_id
+                or conv["user_id"] != user_id
+            ):
+                raise KeyError(conversation_id)
+            messages = conv.get("messages", [])
+            index = next(
+                (i for i, item in enumerate(messages) if item.get("id") == message_id),
+                -1,
+            )
+            if index < 0:
+                raise KeyError(message_id)
+            prefix = messages[:index]
+            new_id = uuid.uuid4().hex
+            ts = _now()
+            forked = {
+                "id": new_id,
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "kb_id": conv.get("kb_id") or "default",
+                "workflow_id": conv.get("workflow_id") or "",
+                "title": conv.get("title") or "",
+                "created_at": ts,
+                "updated_at": ts,
+                "message_count": 0,
+                "messages": [],
+                "summary": "",
+                "summary_count": 0,
+                "subagents": [],
+            }
+            id_map: dict[str, str] = {}
+            for message in prefix:
+                copied = {**message, "id": uuid.uuid4().hex}
+                id_map[message["id"]] = copied["id"]
+                forked["messages"].append(copied)
+            summary_count = int(conv.get("summary_count") or 0)
+            if conv.get("summary") and 0 < summary_count <= len(prefix):
+                forked["summary"] = conv["summary"]
+                forked["summary_count"] = summary_count
+            for run in conv.get("subagents", []):
+                mapped = id_map.get(run.get("message_id") or "")
+                if not mapped:
+                    continue
+                forked["subagents"].append(
+                    {
+                        **run,
+                        "id": uuid.uuid4().hex,
+                        "conversation_id": new_id,
+                        "message_id": mapped,
+                    }
+                )
+            if forked["messages"]:
+                forked["updated_at"] = forked["messages"][-1]["created_at"]
+            self._conversations[new_id] = forked
+            return new_id
 
     def list(
         self,
@@ -530,6 +637,190 @@ class PostgresConversationStore:
                 """,
                 (summary, summary_count, conversation_id),
             )
+
+    def truncate(self, conversation_id: str, message_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            target = conn.execute(
+                """
+                SELECT created_at, id FROM rag_messages
+                WHERE conversation_id = %s AND id = %s
+                """,
+                (conversation_id, message_id),
+            ).fetchone()
+            if target is None:
+                raise KeyError(message_id)
+            deleted = conn.execute(
+                """
+                DELETE FROM rag_messages
+                WHERE conversation_id = %s AND (created_at, id) >= (%s, %s)
+                """,
+                (conversation_id, target["created_at"], target["id"]),
+            ).rowcount
+            # 被回退消息对应的子 Agent 运行记录一并清理。
+            conn.execute(
+                """
+                DELETE FROM rag_subagents
+                WHERE conversation_id = %s AND message_id <> ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM rag_messages m WHERE m.id = rag_subagents.message_id
+                  )
+                """,
+                (conversation_id,),
+            )
+            remaining = conn.execute(
+                "SELECT COUNT(*) AS total FROM rag_messages WHERE conversation_id = %s",
+                (conversation_id,),
+            ).fetchone()
+            conv = conn.execute(
+                "SELECT summary_count FROM rag_conversations WHERE id = %s",
+                (conversation_id,),
+            ).fetchone()
+            message_count = int(remaining["total"] if remaining else 0)
+            # 摘要覆盖了被删消息时直接丢弃，避免把已回退的内容带进下一轮。
+            if conv is not None and int(conv.get("summary_count") or 0) > message_count:
+                conn.execute(
+                    """
+                    UPDATE rag_conversations
+                    SET summary = '', summary_count = 0, updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (conversation_id,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE rag_conversations SET updated_at = now() WHERE id = %s",
+                    (conversation_id,),
+                )
+        return {
+            "removed_messages": int(deleted or 0),
+            "message_count": message_count,
+        }
+
+    def fork(
+        self,
+        tenant_id: str,
+        user_id: str,
+        conversation_id: str,
+        message_id: str,
+    ) -> str:
+        from psycopg.types.json import Jsonb
+
+        with self._connect() as conn:
+            conv = conn.execute(
+                """
+                SELECT id, kb_id, workflow_id, title, summary, summary_count
+                FROM rag_conversations
+                WHERE id = %s AND tenant_id = %s AND user_id = %s
+                """,
+                (conversation_id, tenant_id, user_id),
+            ).fetchone()
+            if conv is None:
+                raise KeyError(conversation_id)
+            target = conn.execute(
+                """
+                SELECT created_at, id FROM rag_messages
+                WHERE conversation_id = %s AND id = %s
+                """,
+                (conversation_id, message_id),
+            ).fetchone()
+            if target is None:
+                raise KeyError(message_id)
+            prefix = conn.execute(
+                """
+                SELECT id, role, content, citations, usage, created_at
+                FROM rag_messages
+                WHERE conversation_id = %s AND (created_at, id) < (%s, %s)
+                ORDER BY created_at ASC, id ASC
+                """,
+                (conversation_id, target["created_at"], target["id"]),
+            ).fetchall()
+            new_id = uuid.uuid4().hex
+            conn.execute(
+                """
+                INSERT INTO rag_conversations
+                    (id, tenant_id, user_id, kb_id, workflow_id, title, summary, summary_count)
+                VALUES (%s, %s, %s, %s, %s, %s, '', 0)
+                """,
+                (
+                    new_id,
+                    tenant_id,
+                    user_id,
+                    conv.get("kb_id") or "default",
+                    conv.get("workflow_id") or "",
+                    conv.get("title") or "",
+                ),
+            )
+            id_map: dict[str, str] = {}
+            for row in prefix:
+                copied_id = uuid.uuid4().hex
+                id_map[row["id"]] = copied_id
+                conn.execute(
+                    """
+                    INSERT INTO rag_messages
+                        (id, conversation_id, role, content, citations, usage, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        copied_id,
+                        new_id,
+                        row["role"],
+                        row["content"],
+                        Jsonb(row.get("citations") or []),
+                        Jsonb(row.get("usage") or {}),
+                        row["created_at"],
+                    ),
+                )
+            if prefix:
+                runs = conn.execute(
+                    "SELECT * FROM rag_subagents WHERE conversation_id = %s",
+                    (conversation_id,),
+                ).fetchall()
+                for run in runs:
+                    mapped = id_map.get(run.get("message_id") or "")
+                    if not mapped:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO rag_subagents
+                            (id, conversation_id, message_id, skill, agent, status,
+                             mode, depth, started_at, ended_at, duration_ms,
+                             prompt_tokens, completion_tokens, total_tokens,
+                             error, detail, steps)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            uuid.uuid4().hex,
+                            new_id,
+                            mapped,
+                            run["skill"],
+                            run.get("agent") or "",
+                            run.get("status") or "done",
+                            run.get("mode") or "skill",
+                            int(run.get("depth") or 1),
+                            run["started_at"],
+                            run.get("ended_at"),
+                            int(run.get("duration_ms") or 0),
+                            int(run.get("prompt_tokens") or 0),
+                            int(run.get("completion_tokens") or 0),
+                            int(run.get("total_tokens") or 0),
+                            run.get("error") or "",
+                            run.get("detail") or "",
+                            Jsonb(run.get("steps") or []),
+                        ),
+                    )
+            summary = conv.get("summary") or ""
+            summary_count = int(conv.get("summary_count") or 0)
+            if summary and 0 < summary_count <= len(prefix):
+                conn.execute(
+                    "UPDATE rag_conversations SET summary = %s, summary_count = %s WHERE id = %s",
+                    (summary, summary_count, new_id),
+                )
+            conn.execute(
+                "UPDATE rag_conversations SET updated_at = now() WHERE id = %s",
+                (new_id,),
+            )
+        return new_id
 
     def list(
         self,

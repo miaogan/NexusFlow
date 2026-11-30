@@ -247,6 +247,10 @@ func (g *Gateway) Router() *gin.Engine {
 	v1.POST("/chat/stream", RequirePermission("search:use"), g.chatStream)
 	v1.GET("/conversations", RequirePermission("search:use"), g.listConversations)
 	v1.GET("/conversations/:id", RequirePermission("search:use"), g.getConversation)
+	// Rewind a conversation to just before a message (re-ask / roll back a turn).
+	v1.DELETE("/conversations/:id/messages/:messageId", RequirePermission("search:use"), g.truncateConversation)
+	// Fork the conversation at a message so a turn can be re-asked in a new chat.
+	v1.POST("/conversations/:id/fork", RequirePermission("search:use"), g.forkConversation)
 	v1.POST("/feedback", g.submitFeedback)
 	v1.GET("/feedback", RequirePermission("user:read"), g.listFeedback)
 	// Historical human corrections consumed by rag-agent before retrieval.

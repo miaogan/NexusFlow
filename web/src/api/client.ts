@@ -534,6 +534,32 @@ export async function getConversation(id: string): Promise<ConversationDetail> {
   );
 }
 
+/** 回退到某条消息之前：删除该消息及其后的对话与子 Agent 产物。 */
+export async function truncateConversation(
+  id: string,
+  messageId: string,
+): Promise<ConversationDetail> {
+  return request<ConversationDetail>(
+    `${GATEWAY_BASE}/v1/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 新建对话重问：把该消息之前的对话复制到新会话，原会话保持不变。 */
+export async function forkConversation(
+  id: string,
+  messageId: string,
+): Promise<ConversationDetail> {
+  return request<ConversationDetail>(
+    `${GATEWAY_BASE}/v1/conversations/${encodeURIComponent(id)}/fork`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message_id: messageId }),
+    },
+  );
+}
+
 // ---------- Observability APIs ----------
 
 export interface FeedbackInput {
