@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -37,7 +38,7 @@ from nexusflow_agents.agents.rag.services.store import (
 from nexusflow_agents.agents.rag.services.summary import ConversationSummarizer, HttpSummarizer
 from nexusflow_agents.core.audit import get_audit
 from nexusflow_agents.core.pii import MaskSession, get_pii_shield
-from nexusflow_agents.core.subagent_tools import SUBAGENT_TOOL_PREFIX
+from nexusflow_agents.core.registry import SUBAGENT_TOOL_PREFIX
 
 APPROVAL_PENDING_ANSWER = "该操作需要人工审批，已暂停执行。"
 
@@ -46,6 +47,33 @@ logger = logging.getLogger(__name__)
 # 调试视图最多展示的子 Agent 内部步骤数，避免异常上报撑爆记录。
 MAX_SUBAGENT_STEPS = 24
 MAX_SUBAGENT_TEXT = 800
+# 反问粘性最多连续锁定两轮，超限自动释放，避免会话卡在某个技能里。
+CLARIFY_MAX_ROUNDS = 2
+# nexusflow_sdk.step() 输出的结构化步骤前缀。
+STEP_MARKER = "__NEXUSFLOW_STEP__"
+_ESCAPE_HINTS = (
+    "取消",
+    "算了",
+    "不用了",
+    "换个话题",
+    "换一个话题",
+    "先不",
+    "退出",
+    "stop",
+    "cancel",
+    "never mind",
+)
+
+
+def _escape_requested(message: str) -> bool:
+    """识别用户放弃当前反问、切换话题的意图。
+
+    仅对短句生效，避免把“结束日期是什么”这类正常问题误判为取消。
+    """
+    text = " ".join(str(message or "").split()).lower()
+    if not text or len(text) > 24:
+        return False
+    return any(hint in text for hint in _ESCAPE_HINTS)
 
 
 def _step_int(value: Any) -> int:
@@ -79,27 +107,71 @@ def _sandbox_steps(data: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _log_steps(data: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:
-    """把沙箱 stdout / stderr 转成可回放的内部步骤（每行一步）。"""
+def _structured_log_steps(
+    data: dict[str, Any], limit: int = 12
+) -> list[dict[str, Any]]:
+    """优先提取 nexusflow_sdk.step() 输出的结构化步骤。"""
     steps: list[dict[str, Any]] = []
-    for stream, status in (("stdout", "done"), ("stderr", "error")):
+    for stream, default_status in (("stdout", "done"), ("stderr", "error")):
         for line in str(data.get(stream) or "").splitlines():
             text = line.strip()
-            if not text:
+            if not text.startswith(STEP_MARKER):
                 continue
+            try:
+                payload = json.loads(text[len(STEP_MARKER) :].strip())
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            status = str(payload.get("status") or default_status)
+            if status not in {"done", "running", "error", "skipped"}:
+                status = default_status
             steps.append(
                 {
-                    "key": f"log-{len(steps)}",
-                    "label": _step_text(text, 80),
+                    "key": f"step-{len(steps)}",
+                    "label": _step_text(
+                        payload.get("label") or payload.get("name") or "步骤", 80
+                    ),
                     "kind": "step",
                     "status": status,
-                    "detail": _step_text(text),
-                    "duration_ms": 0,
-                    "round": 1,
+                    "detail": _step_text(payload.get("detail")),
+                    "duration_ms": _step_int(payload.get("duration_ms")),
+                    "round": max(1, _step_int(payload.get("round")) or 1),
                 }
             )
             if len(steps) >= limit:
                 return steps
+    return steps
+
+
+def _log_steps(data: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:
+    """把沙箱输出转成可回放的内部步骤。
+
+    优先使用 ``nexusflow_sdk.step()`` 的结构化埋点；没有埋点时只保留最后
+    ``limit`` 行日志作为兜底，避免循环 print 刷屏并挤掉真正的错误堆栈。
+    """
+    structured = _structured_log_steps(data, limit)
+    if structured:
+        return structured
+    lines: list[tuple[str, str]] = []
+    for stream, status in (("stdout", "done"), ("stderr", "error")):
+        for line in str(data.get(stream) or "").splitlines():
+            text = line.strip()
+            if text:
+                lines.append((text, status))
+    steps: list[dict[str, Any]] = []
+    for text, status in lines[-limit:]:
+        steps.append(
+            {
+                "key": f"log-{len(steps)}",
+                "label": _step_text(text, 80),
+                "kind": "step",
+                "status": status,
+                "detail": _step_text(text),
+                "duration_ms": 0,
+                "round": 1,
+            }
+        )
     return steps
 
 
@@ -648,6 +720,16 @@ class ChatService:
         active_subagent = (
             str(conv.get("active_subagent") or "") if conv is not None else ""
         )
+        active_rounds = (
+            int(conv.get("clarify_count") or 0) if conv is not None else 0
+        )
+        # 逃生舱：用户明确取消/切换话题，或已连续反问两轮仍未满足时释放锁定。
+        if active_subagent and (
+            _escape_requested(message) or active_rounds >= CLARIFY_MAX_ROUNDS
+        ):
+            self._store.set_active_subagent(conv["id"], "", 0)
+            active_subagent = ""
+            active_rounds = 0
 
         memories = self._memory.recall(
             tenant_id, user_id, message, self._settings.memory_top_k
@@ -672,7 +754,11 @@ class ChatService:
             masked_message, masked_history, tenant_id=tenant_id, skills=skills
         )
         # 上一轮子 Agent 正在反问时，本轮回答直接回到同一个 SubAgent。
-        if intent.get("intent") != "skill" and active_subagent in skills:
+        if (
+            intent.get("intent") != "skill"
+            and active_subagent in skills
+            and active_rounds < CLARIFY_MAX_ROUNDS
+        ):
             intent = {
                 **intent,
                 "intent": "skill",
@@ -713,9 +799,14 @@ class ChatService:
                     "steps": skill_result.get("steps") or [],
                 }
                 if conv is not None:
-                    # 反问时锁定，下一轮追问继续交给同一个子 Agent。
+                    # 反问时锁定并累计轮次，下一轮追问继续交给同一个子 Agent。
+                    rounds = (
+                        active_rounds + 1
+                        if clarify and active_subagent == skill_name
+                        else (1 if clarify else 0)
+                    )
                     self._store.set_active_subagent(
-                        conv["id"], skill_name if clarify else ""
+                        conv["id"], skill_name if clarify else "", rounds
                     )
             else:
                 # A stale/unavailable skill must not break the turn.
@@ -889,6 +980,18 @@ class ChatService:
         active_subagent = (
             str(conv.get("active_subagent") or "") if conv is not None else ""
         )
+        active_rounds = (
+            int(conv.get("clarify_count") or 0) if conv is not None else 0
+        )
+        # 逃生舱：用户明确取消/切换话题，或已连续反问两轮仍未满足时释放锁定。
+        if active_subagent and (
+            _escape_requested(message) or active_rounds >= CLARIFY_MAX_ROUNDS
+        ):
+            await run_in_threadpool(
+                self._store.set_active_subagent, conv["id"], "", 0
+            )
+            active_subagent = ""
+            active_rounds = 0
 
         memories = await run_in_threadpool(
             self._memory.recall,
@@ -921,7 +1024,11 @@ class ChatService:
             skills=skills,
         )
         # 上一轮子 Agent 正在反问时，本轮回答直接回到同一个 SubAgent。
-        if intent.get("intent") != "skill" and active_subagent in skills:
+        if (
+            intent.get("intent") != "skill"
+            and active_subagent in skills
+            and active_rounds < CLARIFY_MAX_ROUNDS
+        ):
             intent = {
                 **intent,
                 "intent": "skill",
@@ -958,12 +1065,18 @@ class ChatService:
                 trace_id = skill_result.get("trace_id")
                 answer = session.output(answer)
                 self._audit_pii(session, tenant_id, user_id, trace_id)
-                # 反问时保持粘性，下一轮追问继续交给该子 Agent。
+                # 反问时保持粘性并累计轮次，下一轮追问继续交给该子 Agent。
                 if conv is not None:
+                    rounds = (
+                        active_rounds + 1
+                        if clarify and active_subagent == skill
+                        else (1 if clarify else 0)
+                    )
                     await run_in_threadpool(
                         self._store.set_active_subagent,
                         conv["id"],
                         skill if clarify else "",
+                        rounds,
                     )
                 yield {"type": "token", "content": answer}
                 msg = await self._persist_reply(conv, answer, [], self._usage_payload())
@@ -1002,7 +1115,7 @@ class ChatService:
             # Stale/unavailable skill: release the sticky lock and fall back.
             if conv is not None and active_subagent:
                 await run_in_threadpool(
-                    self._store.set_active_subagent, conv["id"], ""
+                    self._store.set_active_subagent, conv["id"], "", 0
                 )
             pending_subagent = {
                 "skill": skill,

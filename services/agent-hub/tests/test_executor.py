@@ -208,7 +208,7 @@ def test_llm_agent_only_binds_whitelisted_tools() -> None:
     executor = LLMAgentExecutor(chat_model=model, tools=tools)
 
     result = executor.call(
-        _llm_spec(tools=frozenset({"search.query"})),
+        _llm_spec(tools=frozenset({"search.query", "subagent.other"})),
         "agent.call",
         {"message": "预算怎么报？"},
         {"tenant_id": "t1"},

@@ -65,6 +65,192 @@ interface Props {
   onApplyConfig?: (nodeId: string, config: Record<string, unknown> | undefined) => void;
 }
 
+interface ControlFlowProps {
+  type: string;
+  configText: string;
+  readOnly: boolean;
+  onChange: (text: string) => void;
+}
+
+function splitIds(value: unknown): string {
+  if (Array.isArray(value)) return value.map(String).join(", ");
+  return value === undefined || value === null ? "" : String(value);
+}
+
+function parseIds(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+// condition / loop / human_approval 的结构化配置表单，避免手写 JSON 字段出错。
+function ControlFlowForm({ type, configText, readOnly, onChange }: ControlFlowProps) {
+  let config: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(configText || "{}") as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      config = parsed as Record<string, unknown>;
+    }
+  } catch {
+    return (
+      <p className="text-[10px] text-amber-300">
+        当前 JSON 无法解析，修复后可使用表单配置。
+      </p>
+    );
+  }
+
+  const patch = (next: Record<string, unknown>) =>
+    onChange(JSON.stringify({ ...config, ...next }, null, 2));
+
+  if (type === "condition") {
+    const operator = ["equals", "contains", "in"].find((key) => key in config) ?? "equals";
+    const rawValue = config[operator];
+    const valueText = Array.isArray(rawValue) ? rawValue.join(", ") : String(rawValue ?? "");
+    const updateOperator = (nextOperator: string) => {
+      const cleaned = { ...config };
+      ["equals", "contains", "in"].forEach((key) => delete cleaned[key]);
+      cleaned[nextOperator] = nextOperator === "in" ? [] : "";
+      onChange(JSON.stringify(cleaned, null, 2));
+    };
+    return (
+      <div className="space-y-1.5 rounded-lg border border-white/5 bg-ink-950/40 p-2">
+        <p className="text-[10px] uppercase tracking-wider text-slate-500">条件分支</p>
+        <label className="block text-[9px] text-slate-500">
+          判断字段
+          <input
+            value={String(config.field ?? "")}
+            onChange={(event) => patch({ field: event.target.value })}
+            readOnly={readOnly}
+            placeholder="如 intent / result.count"
+            className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+        <div className="flex gap-1.5">
+          <label className="flex-1 text-[9px] text-slate-500">
+            运算符
+            <select
+              value={operator}
+              onChange={(event) => updateOperator(event.target.value)}
+              disabled={readOnly}
+              className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+            >
+              <option value="equals">equals</option>
+              <option value="contains">contains</option>
+              <option value="in">in</option>
+            </select>
+          </label>
+          <label className="flex-1 text-[9px] text-slate-500">
+            比较值
+            <input
+              value={valueText}
+              onChange={(event) =>
+                patch({
+                  [operator]:
+                    operator === "in"
+                      ? parseIds(event.target.value)
+                      : event.target.value,
+                })
+              }
+              readOnly={readOnly}
+              placeholder={operator === "in" ? "a, b, c" : "knowledge_qa"}
+              className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+            />
+          </label>
+        </div>
+        <label className="block text-[9px] text-emerald-300">
+          then 分支（节点 id，逗号分隔）
+          <input
+            value={splitIds(config.then)}
+            onChange={(event) => patch({ then: parseIds(event.target.value) })}
+            readOnly={readOnly}
+            placeholder="query, summarize"
+            className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+        <label className="block text-[9px] text-rose-300">
+          else 分支（节点 id，逗号分隔）
+          <input
+            value={splitIds(config.else)}
+            onChange={(event) => patch({ else: parseIds(event.target.value) })}
+            readOnly={readOnly}
+            placeholder="noop"
+            className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+        <p className="text-[9px] leading-relaxed text-slate-600">
+          画布连线会按 then / else 自动标色；配置需先「应用配置」再校验。
+        </p>
+      </div>
+    );
+  }
+
+  if (type === "loop") {
+    return (
+      <div className="space-y-1.5 rounded-lg border border-white/5 bg-ink-950/40 p-2">
+        <p className="text-[10px] uppercase tracking-wider text-slate-500">批量循环</p>
+        <label className="block text-[9px] text-slate-500">
+          items（上下文变量名或数组）
+          <input
+            value={String(config.items ?? "")}
+            onChange={(event) => patch({ items: event.target.value })}
+            readOnly={readOnly}
+            placeholder="items"
+            className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+        <label className="block text-[9px] text-slate-500">
+          最大并发
+          <input
+            type="number"
+            min={1}
+            value={Number(config.max_concurrency ?? 2)}
+            onChange={(event) =>
+              patch({ max_concurrency: Math.max(1, Number(event.target.value) || 1) })
+            }
+            readOnly={readOnly}
+            className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+        <p className="text-[9px] leading-relaxed text-slate-600">
+          sub_dag 仍在下方 JSON 中编辑；子运行会以 parent_run_id 关联。
+        </p>
+      </div>
+    );
+  }
+
+  if (type === "human_approval") {
+    return (
+      <div className="space-y-1.5 rounded-lg border border-white/5 bg-ink-950/40 p-2">
+        <p className="text-[10px] uppercase tracking-wider text-slate-500">人工审批</p>
+        <label className="block text-[9px] text-slate-500">
+          审批提示
+          <textarea
+            value={String(config.prompt ?? "")}
+            onChange={(event) => patch({ prompt: event.target.value })}
+            readOnly={readOnly}
+            rows={3}
+            placeholder="请确认发布本次变更"
+            className="mt-0.5 w-full resize-y rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+        <label className="block text-[9px] text-slate-500">
+          审批角色（可选）
+          <input
+            value={String(config.assignee_role ?? "")}
+            onChange={(event) => patch({ assignee_role: event.target.value })}
+            readOnly={readOnly}
+            placeholder="admin / editor"
+            className="mt-0.5 w-full rounded border border-white/10 bg-ink-950 px-2 py-1 text-[10px] text-slate-200 outline-none"
+          />
+        </label>
+      </div>
+    );
+  }
+
+  return null;
+}
+
 function formatDuration(ns: number): string {
   if (!ns) return "0 ms";
   const ms = ns / 1_000_000;
@@ -322,6 +508,18 @@ export default function Inspector({
                     默认以 {"${query}"} 作为输入；返回的 data 会写入运行输出，并可在问答上下文中使用。
                   </p>
                 </div>
+              )}
+
+              {["condition", "loop", "human_approval"].includes(selected.data.type) && (
+                <ControlFlowForm
+                  type={selected.data.type}
+                  configText={configText}
+                  readOnly={readOnly}
+                  onChange={(text) => {
+                    setConfigText(text);
+                    setConfigError(null);
+                  }}
+                />
               )}
 
               <div className="border-t border-white/5 pt-2">

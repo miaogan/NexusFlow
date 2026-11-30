@@ -5,12 +5,12 @@ from typing import Any
 from nexusflow_agents.core.hub import Hub
 from nexusflow_agents.core.registry import (
     CAPABILITY_AGENT_CALL,
+    SUBAGENT_TOOL_PREFIX,
     AgentSpec,
 )
 from nexusflow_agents.core.tooling import ToolService, ToolSpec
 
 # 租户 SubAgent 在推理循环里暴露成 subagent.<name> 工具，供 Supervisor 自主调用。
-SUBAGENT_TOOL_PREFIX = "subagent."
 APPROVAL_RISKS = {"write", "execute", "external"}
 
 

@@ -11,6 +11,8 @@ CAPABILITY_MEMORY_RECALL = "memory.recall"
 CAPABILITY_MEMORY_EXTRACT = "memory.extract"
 CAPABILITY_AGENT_CALL = "agent.call"
 CAPABILITY_TOOL_CALL = "tool.call"
+# 租户自定义 SubAgent 在推理循环中的工具命名前缀；SubAgent 内部禁止再次调用。
+SUBAGENT_TOOL_PREFIX = "subagent."
 
 VALID_CAPABILITIES = {
     CAPABILITY_INTENT,

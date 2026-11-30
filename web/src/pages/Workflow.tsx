@@ -101,6 +101,33 @@ function chain(ids: string[]): Edge[] {
   }));
 }
 
+// condition 节点的出边按 then / else 标色并加标签，便于一眼区分分支。
+function decorateEdges(nodes: PipelineNode[], edges: Edge[]): Edge[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return edges.map((edge) => {
+    const source = byId.get(edge.source);
+    if (!source || source.data.type !== "condition") {
+      return edge;
+    }
+    const config = (source.data.config ?? {}) as Record<string, unknown>;
+    const ids = (value: unknown) =>
+      Array.isArray(value)
+        ? value.map(String)
+        : typeof value === "string"
+          ? value.split(",").map((item) => item.trim()).filter(Boolean)
+          : [];
+    const thenIds = ids(config.then);
+    const elseIds = ids(config.else);
+    if (thenIds.includes(edge.target)) {
+      return { ...edge, label: "then", style: { stroke: "#34d399", strokeWidth: 1.6 } };
+    }
+    if (elseIds.includes(edge.target)) {
+      return { ...edge, label: "else", style: { stroke: "#fb7185", strokeWidth: 1.6 } };
+    }
+    return { ...edge, label: "分支", style: { stroke: "#f59e0b", strokeWidth: 1.4 } };
+  });
+}
+
 interface WorkflowTemplate {
   id: string;
   name: string;
@@ -377,7 +404,7 @@ export default function Workflow() {
         animated: true,
       }));
       setNodes(loadedNodes);
-      setEdges(loadedEdges);
+      setEdges(decorateEdges(loadedNodes, loadedEdges));
       setCurrentId(definition.id);
       setCurrentName(definition.name);
       setDirty(false);
@@ -543,10 +570,10 @@ export default function Workflow() {
   const onConnect = useCallback(
     (connection: Connection) => {
       if (published) return;
-      setEdges((current) => addEdge(connection, current));
+      setEdges((current) => decorateEdges(nodes, addEdge(connection, current)));
       setDirty(true);
     },
-    [setEdges, published],
+    [nodes, setEdges, published],
   );
 
   const handleSearch = async (searchQuery: string) => {
@@ -621,11 +648,12 @@ export default function Workflow() {
 
   const handleApplyConfig = useCallback(
     (nodeId: string, config: Record<string, unknown> | undefined) => {
-      setNodes((current) =>
-        current.map((node) =>
-          node.id === nodeId ? { ...node, data: { ...node.data, config } } : node,
-        ),
+      const nextNodes = nodes.map((node) =>
+        node.id === nodeId ? { ...node, data: { ...node.data, config } } : node,
       );
+      setNodes(nextNodes);
+      // 条件分支配置变化后同步刷新出边标签与颜色。
+      setEdges((current) => decorateEdges(nextNodes, current));
       setSelected((current) =>
         current && current.id === nodeId
           ? { ...current, data: { ...current.data, config } }
@@ -635,7 +663,7 @@ export default function Workflow() {
       setValidation(null);
       flash("节点配置已更新");
     },
-    [setNodes],
+    [nodes, setEdges, setNodes],
   );
 
   const openCreate = () => {

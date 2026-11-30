@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -84,6 +85,9 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) ExecuteRespon
 		Packages: req.Packages,
 		Env:      env,
 		TTL:      ttl,
+		// 沙箱内 SDK 需要回调网关；出口白名单必须自动放行该地址，
+		// 否则生产开启 Egress 白名单后回调会被静默拦截。
+		EgressAllow: sandboxEgress(env),
 	})
 	if err != nil {
 		return ExecuteResponse{ErrorMsg: "create sandbox: " + err.Error()}
@@ -155,4 +159,34 @@ func splitSandboxEnv(env map[string]string) (map[string]string, string) {
 func pythonRuntime(runtime string) bool {
 	rt := strings.ToLower(strings.TrimSpace(runtime))
 	return rt == "" || strings.HasPrefix(rt, "python")
+}
+
+// sandboxEgress derives the temporary egress allowlist from the callback
+// environment. The gateway URL is injected whenever a scoped token is issued;
+// NEXUSFLOW_EGRESS_ALLOW can add extra hosts explicitly.
+func sandboxEgress(env map[string]string) []string {
+	allow := make([]string, 0, 4)
+	seen := map[string]struct{}{}
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		if _, ok := seen[value]; ok {
+			return
+		}
+		seen[value] = struct{}{}
+		allow = append(allow, value)
+	}
+	for _, item := range strings.Split(env["NEXUSFLOW_EGRESS_ALLOW"], ",") {
+		add(item)
+	}
+	raw := strings.TrimSpace(env["NEXUSFLOW_GATEWAY_URL"])
+	if raw != "" {
+		if parsed, err := url.Parse(raw); err == nil {
+			add(parsed.Host)
+			add(parsed.Hostname())
+		}
+	}
+	return allow
 }

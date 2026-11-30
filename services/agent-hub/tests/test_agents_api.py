@@ -370,6 +370,7 @@ def test_llm_agent_persists_prompt_kb_scope_and_tools(
         {"prompt": "   "},
         {"capabilities": ["tool.call"]},
         {"endpoint": "http://127.0.0.1:9000/v1/call"},
+        {"tools": ["subagent.nested"]},
     ],
 )
 def test_llm_agent_rejects_invalid_configuration(

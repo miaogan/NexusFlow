@@ -16,6 +16,7 @@ import os
 from urllib import error, parse, request
 
 DEFAULT_INPUT_PATH = "/tmp/input.json"
+STEP_MARKER = "__NEXUSFLOW_STEP__"
 
 
 class SandboxSDKError(RuntimeError):
@@ -32,6 +33,25 @@ def available_tools() -> list[str]:
 
 def kb_ids() -> list[str]:
     return _split_env("NEXUSFLOW_KB_IDS")
+
+
+def step(
+    label: str,
+    detail: str = "",
+    status: str = "done",
+    round_number: int = 1,
+) -> None:
+    """上报一条结构化调试步骤，优先于普通 stdout 日志展示。"""
+    payload = {
+        "label": str(label or "步骤"),
+        "detail": str(detail or ""),
+        "status": str(status or "done"),
+        "round": max(1, int(round_number or 1)),
+    }
+    print(
+        STEP_MARKER + json.dumps(payload, ensure_ascii=False),
+        flush=True,
+    )
 
 
 def load_input(path: str = DEFAULT_INPUT_PATH) -> dict:

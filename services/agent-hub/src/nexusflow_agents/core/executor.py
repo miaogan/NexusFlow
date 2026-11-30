@@ -16,6 +16,7 @@ from nexusflow_agents.core.registry import (
     CAPABILITY_MEMORY_EXTRACT,
     CAPABILITY_MEMORY_RECALL,
     CAPABILITY_SUMMARY,
+    SUBAGENT_TOOL_PREFIX,
     AgentSpec,
 )
 
@@ -587,7 +588,12 @@ class LLMAgentExecutor:
     ) -> str:
         from langchain_core.messages import AIMessage, ToolMessage
 
-        allowed = set(spec.tools)
+        # 强制单层星型拓扑：SubAgent 内部不得再调用 subagent.<name>（防递归套娃）。
+        allowed = {
+            name
+            for name in spec.tools
+            if not str(name).startswith(SUBAGENT_TOOL_PREFIX)
+        }
         tool_defs: list[dict[str, Any]] = []
         if allowed and self._tools is not None:
             tool_defs = [

@@ -67,6 +67,20 @@ print(nexusflow_sdk.VALUE)
 	}
 }
 
+func TestSandboxEgressAllowsCallbackHost(t *testing.T) {
+	allow := sandboxEgress(map[string]string{
+		"NEXUSFLOW_GATEWAY_URL":  "http://gateway:8080",
+		"NEXUSFLOW_EGRESS_ALLOW": "api.example.com, gateway:8080",
+	})
+
+	joined := strings.Join(allow, ",")
+	for _, want := range []string{"api.example.com", "gateway:8080", "gateway"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in egress allowlist %v", want, allow)
+		}
+	}
+}
+
 func TestServiceCapturesFailure(t *testing.T) {
 	svc := newTestService(t)
 	resp := svc.Execute(context.Background(), ExecuteRequest{

@@ -419,8 +419,8 @@ flowchart LR
 - **领域专家（零代码 LLM）**：`kind=llm` 由 `LLMAgentExecutor` 执行，注册时提供专属 `prompt`、知识库隔离 `kb_ids` 与工具白名单 `tools`；执行时只检索配置的知识库，白名单外的工具不会被 `bind_tools` 暴露，检索与工具调用都会产出 `steps` 供调试器回放。
 - **Sandbox SubAgent**：`kind=sandbox` 将 `{code,runtime,timeout_seconds,packages}` 存入注册表，由 `SandboxAgentExecutor` 经 Gateway `/v1/sandbox/execute` 执行；调用入口 `POST /v1/agents/{name}/call` 透传用户 Bearer，实际运行仍要求 `sandbox:execute`，代码上限 64KB、超时上限 60s，列表只返回脱敏元数据。调用前自动把滚动摘要与检索 chunks 写入沙箱输入的 `context`，并注入短时效作用域令牌与 `nexusflow_sdk.py`（见下文「沙箱回调与 SDK」）。
 - **动态技能路由**：自定义 Agent 可声明 `skills`（如 `expense.approval`）；Intent 节点接收该租户的可用技能（`GET /v1/skills`），返回 `intent=skill` 与技能名；Chat 直接调用对应 SubAgent，失败/技能不存在时自动回退 RAG。SSE 增加 `intent.skill` 与 `stage(skill)` 事件。子 Agent 响应中的内部步骤会随运行记录持久化到 `rag_subagents.steps`，供控制台调试器还原内部循环。
-- **Supervisor 自主协同**：开启推理后，每个租户自定义 SubAgent 会额外桥接为 `subagent.<name>` 工具，推理循环可按需串联多个 SubAgent；工具结果里的 `steps` 会合并回各自的 `rag_subagents` 运行记录，并在轨迹坞中显示为独立子 Agent 窗口。
-- **反问与粘性追问**：子 Agent 返回 `need_clarification=true` 与 `question` 时，会话写入 `active_subagent` 并锁定该技能；下一轮即使意图识别判为知识问答，也会先回到同一个 SubAgent，完成回答后自动释放。
+- **Supervisor 自主协同**：开启推理后，每个租户自定义 SubAgent 会额外桥接为 `subagent.<name>` 工具，推理循环可按需串联多个 SubAgent；工具结果里的 `steps` 会合并回各自的 `rag_subagents` 运行记录，并在轨迹坞中显示为独立子 Agent 窗口。SubAgent 内部强制单层星型拓扑：`subagent.*` 工具不会进入其 `bind_tools`，注册时也会拒绝这类白名单。
+- **反问与粘性追问**：子 Agent 返回 `need_clarification=true` 与 `question` 时，会话写入 `active_subagent` 并锁定该技能；下一轮即使意图识别判为知识问答，也会先回到同一个 SubAgent，完成回答后自动释放。连续反问最多两轮，超限自动解锁；用户回复「取消 / 算了 / 换个话题」等短句时也会立即释放并回到正常路由。
 - **身份联动**：网关校验 JWT 后将 `x-tenant-id` / `x-user-id` / `Authorization` 透传给 agent-hub；会话与消息按「租户 + 用户」隔离，匿名调用者落在 `default/anonymous`。
 - **意图路由**：Hub 调用 `intent.classify` 做 `knowledge_qa | chitchat | clarify | skill` 分类；`chitchat` / `clarify` 跳过检索直接回答，`skill` 交给技能路由，Agent 不可用时统一降级为知识问答。
 - **上下文压缩**：会话超出 `RAG_MAX_HISTORY` 时，Hub 调用 `summary.compact` 生成滚动摘要并写入 `rag_conversations.summary`；失败时改回原文窗口，仅损失上下文、不影响正确性。
@@ -454,7 +454,7 @@ flowchart LR
 
 - 字段：`round / label / kind(step|tool) / status(done|running|error|skipped) / detail / duration_ms / tool{name,args,result}`；单个响应最多保留 24 步，文本字段超长会截断。
 - `answer` 输出会自动剔除 `steps` / `tool_calls` / `rounds`，不影响用户看到的回答。
-- 沙箱型 SubAgent 的 `stdout` / `stderr` 会按行自动转成步骤（最多 12 行，`stderr` 标为 `error`），无需脚本额外上报；未上报步骤且无日志时，以「沙箱执行（runtime · sandbox_id）」补一条。
+- 沙箱型 SubAgent 的 `stdout` / `stderr` 会按行自动转成步骤（最多 12 行，`stderr` 标为 `error`），无需脚本额外上报；脚本可调用 `nexusflow_sdk.step(label, detail, status, round)` 输出结构化埋点，有埋点时优先展示，普通日志只保留末尾 12 行作为兜底，避免循环 print 刷屏；未上报步骤且无日志时，以「沙箱执行（runtime · sandbox_id）」补一条。
 - 存储位置：`rag_subagents.steps`；会话详情接口原样返回，控制台按 `round` 渲染轮次、工具徽标与闭环回边。
 
 ### 沙箱回调与 SDK
@@ -463,12 +463,14 @@ flowchart LR
 
 1. Gateway `/v1/sandbox/execute` 接收 `scope_kb_ids` / `scope_tools`，先按调用者身份校验知识库可读权限，再签发短时效 `sandbox` 类型 JWT（默认 `超时 + 60s`，上限 10 分钟）。
 2. 令牌与回调地址通过 `NEXUSFLOW_TOKEN` / `NEXUSFLOW_GATEWAY_URL` 注入，SDK 源码写入 `/tmp/nexusflow_sdk.py`；`sandbox` 令牌只能访问 `/v1/sandbox/callback/*`，不能调用普通 API。
-3. 脚本中直接 `import nexusflow_sdk`：
+3. 沙箱创建时会自动把回调地址的 Host 加入本次实例的出口白名单（`NEXUSFLOW_EGRESS_ALLOW` 可追加更多主机），避免生产开启 Egress 白名单后回调被静默拦截。
+4. 脚本中直接 `import nexusflow_sdk`：
 
 ```python
 import nexusflow_sdk
 
 data = nexusflow_sdk.load_input()          # /tmp/input.json，含 context.summary / context.chunks
+nexusflow_sdk.step("读取上下文", "已获取摘要与 3 个片段")
 result = nexusflow_sdk.search("预算审批流程", top_k=10, final_top_n=5)
 tool = nexusflow_sdk.call_tool("search.query", {"query": "报销额度"})
 print(result["chunks"][0]["content"])

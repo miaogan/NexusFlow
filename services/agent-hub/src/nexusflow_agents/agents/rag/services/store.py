@@ -65,8 +65,10 @@ class ConversationStore(Protocol):
         self, conversation_id: str, summary: str, summary_count: int
     ) -> None: ...
 
-    def set_active_subagent(self, conversation_id: str, name: str) -> None:
-        """Locks/unlocks a sticky SubAgent for follow-up clarification turns."""
+    def set_active_subagent(
+        self, conversation_id: str, name: str, clarify_rounds: int = 0
+    ) -> None:
+        """Locks/unlocks a sticky SubAgent and tracks clarification rounds."""
         ...
 
     def list(
@@ -124,6 +126,7 @@ def _new_conversation(
         "summary_count": 0,
         # Sticky SubAgent awaiting clarification; empty when no follow-up is due.
         "active_subagent": "",
+        "clarify_count": 0,
         # SubAgent (skill) runs spawned by this conversation's turns.
         "subagents": [],
     }
@@ -226,6 +229,7 @@ class InMemoryConversationStore:
                 "summary": conv.get("summary") or "",
                 "summary_count": int(conv.get("summary_count") or 0),
                 "active_subagent": conv.get("active_subagent") or "",
+                "clarify_count": int(conv.get("clarify_count") or 0),
             }
 
     def append(
@@ -253,12 +257,15 @@ class InMemoryConversationStore:
             conv["summary"] = summary
             conv["summary_count"] = summary_count
 
-    def set_active_subagent(self, conversation_id: str, name: str) -> None:
+    def set_active_subagent(
+        self, conversation_id: str, name: str, clarify_rounds: int = 0
+    ) -> None:
         with self._lock:
             conv = self._conversations.get(conversation_id)
             if conv is None:
                 return
             conv["active_subagent"] = name or ""
+            conv["clarify_count"] = max(0, int(clarify_rounds)) if name else 0
 
     def truncate(self, conversation_id: str, message_id: str) -> dict[str, Any]:
         with self._lock:
@@ -286,6 +293,7 @@ class InMemoryConversationStore:
                 conv["summary_count"] = 0
             # 回退后不应再粘住已被回退轮次的子 Agent。
             conv["active_subagent"] = ""
+            conv["clarify_count"] = 0
             conv["updated_at"] = _now()
             return {"removed_messages": removed, "message_count": len(conv["messages"])}
 
@@ -328,6 +336,7 @@ class InMemoryConversationStore:
                 "summary": "",
                 "summary_count": 0,
                 "active_subagent": "",
+                "clarify_count": 0,
                 "subagents": [],
             }
             id_map: dict[str, str] = {}
@@ -457,6 +466,7 @@ class PostgresConversationStore:
                     summary TEXT NOT NULL DEFAULT '',
                     summary_count INTEGER NOT NULL DEFAULT 0,
                     active_subagent TEXT NOT NULL DEFAULT '',
+                    clarify_count INTEGER NOT NULL DEFAULT 0,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
@@ -484,6 +494,10 @@ class PostgresConversationStore:
             conn.execute(
                 "ALTER TABLE rag_conversations "
                 "ADD COLUMN IF NOT EXISTS active_subagent TEXT NOT NULL DEFAULT ''"
+            )
+            conn.execute(
+                "ALTER TABLE rag_conversations "
+                "ADD COLUMN IF NOT EXISTS clarify_count INTEGER NOT NULL DEFAULT 0"
             )
             conn.execute(
                 """
@@ -589,7 +603,7 @@ class PostgresConversationStore:
             conv = conn.execute(
                 """
                 SELECT id, kb_id, workflow_id, title, summary, summary_count,
-                       active_subagent, created_at, updated_at
+                       active_subagent, clarify_count, created_at, updated_at
                 FROM rag_conversations
                 WHERE id = %s AND tenant_id = %s AND user_id = %s
                 """,
@@ -614,6 +628,7 @@ class PostgresConversationStore:
             "summary": conv.get("summary") or "",
             "summary_count": int(conv.get("summary_count") or 0),
             "active_subagent": conv.get("active_subagent") or "",
+            "clarify_count": int(conv.get("clarify_count") or 0),
         }
 
     def append(
@@ -663,15 +678,21 @@ class PostgresConversationStore:
                 (summary, summary_count, conversation_id),
             )
 
-    def set_active_subagent(self, conversation_id: str, name: str) -> None:
+    def set_active_subagent(
+        self, conversation_id: str, name: str, clarify_rounds: int = 0
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE rag_conversations
-                SET active_subagent = %s, updated_at = now()
+                SET active_subagent = %s, clarify_count = %s, updated_at = now()
                 WHERE id = %s
                 """,
-                (name or "", conversation_id),
+                (
+                    name or "",
+                    max(0, int(clarify_rounds)) if name else 0,
+                    conversation_id,
+                ),
             )
 
     def truncate(self, conversation_id: str, message_id: str) -> dict[str, Any]:
@@ -718,7 +739,7 @@ class PostgresConversationStore:
                     """
                     UPDATE rag_conversations
                     SET summary = '', summary_count = 0,
-                        active_subagent = '', updated_at = now()
+                        active_subagent = '', clarify_count = 0, updated_at = now()
                     WHERE id = %s
                     """,
                     (conversation_id,),
@@ -727,7 +748,7 @@ class PostgresConversationStore:
                 conn.execute(
                     """
                     UPDATE rag_conversations
-                    SET active_subagent = '', updated_at = now()
+                    SET active_subagent = '', clarify_count = 0, updated_at = now()
                     WHERE id = %s
                     """,
                     (conversation_id,),

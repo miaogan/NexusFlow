@@ -180,7 +180,7 @@ python scripts/e2e_demo.py --output docs/e2e-evidence.md
 | `agent` | 调用 Agent Hub 的能力或工具 | `agent` 或 `capability`、`input`；需 `WORKFLOW_AGENT_NODE=true` |
 | `nl2sql` | 只读结构化查询 | `sql` / `sql_from` 等 |
 
-画布节点库会按引擎实际注册的类型动态显示；选中节点后可在右侧「节点详情」中编辑 JSON 配置，`query` 与 `sandbox` 会真实调用后端服务。右侧「运行历史」可点击任一次运行展开节点结果、耗时、错误与输出摘要。
+画布节点库会按引擎实际注册的类型动态显示；选中节点后可在右侧「节点详情」中编辑配置，`condition` / `loop` / `human_approval` 还提供表单化字段（判断字段、运算符、then/else 目标、并发数、审批提示与角色），其余节点使用 JSON 编辑。条件节点的出边会按 `then` / `else` 自动显示绿色/红色标签。`query` 与 `sandbox` 会真实调用后端服务。右侧「运行历史」可点击任一次运行展开节点结果、耗时、错误与输出摘要。
 
 #### 在问答与向量化中使用
 
@@ -252,7 +252,7 @@ curl -s $GATEWAY/v1/workflows/runs/<run_id>/approve -X POST \
 - **代码沙箱**：填写运行时、依赖包与代码；执行前平台会自动注入会话摘要与检索片段（脚本从 `/tmp/input.json` 的 `context` 读取），并把 `stdout` / `stderr` 逐行展示为调试步骤。脚本可 `import nexusflow_sdk`，用 `nexusflow_sdk.search(...)` / `call_tool(...)` 回调当前知识库（使用短时效作用域令牌，不会拿到用户 token）。
 - **远程服务**：填写 HTTP(S) Endpoint，平台转发 `message` / `history` 与租户、用户、trace 头。
 
-子 Agent 返回 `need_clarification: true` 与 `question` 时，会话会锁定该技能；下一轮用户补充信息会直接回到同一个 SubAgent，回答完成后自动释放。推理模式下，每个自定义 SubAgent 还会以 `subagent.<name>` 工具暴露给 Supervisor，可被自主串联调用。
+子 Agent 返回 `need_clarification: true` 与 `question` 时，会话会锁定该技能；下一轮用户补充信息会直接回到同一个 SubAgent，回答完成后自动释放。连续反问最多两轮，超限自动解锁；回复「取消 / 算了 / 换个话题」等短句也会立即释放。推理模式下，每个自定义 SubAgent 还会以 `subagent.<name>` 工具暴露给 Supervisor，可被自主串联调用；SubAgent 内部不能再调用 `subagent.*`，保持单层星型拓扑。沙箱脚本可用 `nexusflow_sdk.step()` 上报结构化调试步骤，优先于普通日志展示。
 
 开启 `AGENT_HUB_MCP_ENABLED=true` 后，Agent Hub 在 `http://127.0.0.1:8001/mcp` 暴露 MCP（Streamable HTTP）。客户端配置示例：
 

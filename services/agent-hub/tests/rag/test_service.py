@@ -770,6 +770,74 @@ def test_clarification_locks_active_subagent_for_follow_ups() -> None:
     assert detail["messages"][-1]["content"] == "已按 5000 元提交"
 
 
+def test_cancel_keywords_release_sticky_subagent() -> None:
+    store = InMemoryConversationStore()
+    skills = FakeSkills(clarify=True)
+    intent = StaticIntent("skill", skill="translate")
+    service = ChatService(
+        store,
+        FakeGraph(),
+        Settings(_env_file=None),
+        intent=intent,
+        skills=skills,
+    )
+    first = service.chat(ChatRequest(message="我要报销"), "t1", "u1", None)
+    assert store.get("t1", "u1", first.conversation_id)["active_subagent"] == "translate"
+
+    intent.intent = "knowledge_qa"
+    intent.skill = None
+    reply = service.chat(
+        ChatRequest(message="算了，帮我查报销制度", conversation_id=first.conversation_id),
+        "t1",
+        "u1",
+        None,
+    )
+
+    assert reply.answer == "generated answer"
+    assert len(skills.calls) == 1
+    detail = store.get("t1", "u1", first.conversation_id)
+    assert detail["active_subagent"] == ""
+    assert detail["clarify_count"] == 0
+
+
+def test_sticky_subagent_released_after_two_clarification_rounds() -> None:
+    store = InMemoryConversationStore()
+    skills = FakeSkills(clarify=True)
+    intent = StaticIntent("skill", skill="translate")
+    service = ChatService(
+        store,
+        FakeGraph(),
+        Settings(_env_file=None),
+        intent=intent,
+        skills=skills,
+    )
+    first = service.chat(ChatRequest(message="我要报销"), "t1", "u1", None)
+    intent.intent = "knowledge_qa"
+    intent.skill = None
+    service.chat(
+        ChatRequest(message="5000 元", conversation_id=first.conversation_id),
+        "t1",
+        "u1",
+        None,
+    )
+    detail = store.get("t1", "u1", first.conversation_id)
+    assert detail["active_subagent"] == "translate"
+    assert detail["clarify_count"] == 2
+
+    reply = service.chat(
+        ChatRequest(message="还是不对", conversation_id=first.conversation_id),
+        "t1",
+        "u1",
+        None,
+    )
+
+    assert reply.answer == "generated answer"
+    assert len(skills.calls) == 2
+    detail = store.get("t1", "u1", first.conversation_id)
+    assert detail["active_subagent"] == ""
+    assert detail["clarify_count"] == 0
+
+
 def test_sandbox_stdout_and_stderr_become_debug_steps() -> None:
     steps = _subagent_steps(
         {
@@ -786,3 +854,29 @@ def test_sandbox_stdout_and_stderr_become_debug_steps() -> None:
     ]
     assert [step["status"] for step in steps] == ["done", "done", "error"]
     assert all(step["round"] == 1 for step in steps)
+
+
+def test_sdk_structured_steps_take_priority_over_logs() -> None:
+    steps = _subagent_steps(
+        {
+            "stdout": (
+                "普通日志 1\n"
+                '__NEXUSFLOW_STEP__{"label": "加载数据", "detail": "50 行", "round": 2}\n'
+                "普通日志 2\n"
+            )
+        }
+    )
+
+    assert [step["label"] for step in steps] == ["加载数据"]
+    assert steps[0]["detail"] == "50 行"
+    assert steps[0]["round"] == 2
+
+
+def test_sandbox_log_fallback_keeps_only_tail_lines() -> None:
+    stdout = "\n".join(f"line-{index}" for index in range(20))
+
+    steps = _subagent_steps({"stdout": stdout})
+
+    assert len(steps) == 12
+    assert steps[0]["label"] == "line-8"
+    assert steps[-1]["label"] == "line-19"

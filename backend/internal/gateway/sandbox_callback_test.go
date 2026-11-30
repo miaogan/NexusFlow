@@ -77,6 +77,7 @@ func TestEmbeddedSandboxSDKExposesHelpers(t *testing.T) {
 		"def load_input",
 		"def search(",
 		"def call_tool(",
+		"def step(",
 		"NEXUSFLOW_TOKEN",
 	} {
 		if !strings.Contains(sandboxSDKSource, needle) {

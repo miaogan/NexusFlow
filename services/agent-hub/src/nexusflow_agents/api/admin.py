@@ -11,6 +11,7 @@ from nexusflow_agents.core.config import get_hub_settings
 from nexusflow_agents.core.executor import validate_sandbox_config
 from nexusflow_agents.core.registry import (
     CAPABILITY_AGENT_CALL,
+    SUBAGENT_TOOL_PREFIX,
     VALID_CAPABILITIES,
     AgentSpec,
 )
@@ -157,6 +158,17 @@ def register_agent(request: Request, body: AgentRegistration) -> dict[str, objec
         if body.endpoint:
             raise HTTPException(
                 status_code=422, detail="llm agents do not accept an endpoint"
+            )
+        nested = sorted(
+            tool for tool in body.tools if tool.startswith(SUBAGENT_TOOL_PREFIX)
+        )
+        if nested:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "llm agents cannot call other SubAgents: "
+                    + ", ".join(nested)
+                ),
             )
 
     sandbox_config: dict[str, Any] = {}
