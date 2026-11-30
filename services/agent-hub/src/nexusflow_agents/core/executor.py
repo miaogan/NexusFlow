@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 from urllib.parse import urlsplit
 
@@ -612,20 +614,30 @@ class LLMAgentExecutor:
             if not calls:
                 return text.strip()
             messages.append(AIMessage(content=text, tool_calls=calls))
-            for call in calls:
+            def run_one(call: dict[str, Any]) -> tuple[str, dict[str, Any], bool, Any, int]:
                 name = str(call.get("name") or "")
                 args = call.get("args") or {}
                 if not isinstance(args, dict):
                     args = {"value": args}
-                ok = True
-                result: Any
+                started_at = time.monotonic()
                 if name not in allowed or self._tools is None:
-                    ok, result = False, {"error": f"tool not allowed: {name}"}
-                else:
-                    try:
-                        result = self._tools.call(name, args, ctx)
-                    except Exception as exc:  # noqa: BLE001 - report in the trace
-                        ok, result = False, {"error": str(exc)}
+                    return name, args, False, {"error": f"tool not allowed: {name}"}, 0
+                try:
+                    result = self._tools.call(name, args, ctx)
+                    ok = True
+                except Exception as exc:  # noqa: BLE001 - report in the trace
+                    ok, result = False, {"error": str(exc)}
+                duration = int((time.monotonic() - started_at) * 1000)
+                return name, args, ok, result, duration
+
+            # Independent calls in the same assistant turn run concurrently.
+            if len(calls) == 1:
+                outcomes = [run_one(calls[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
+                    outcomes = list(pool.map(run_one, calls))
+
+            for call, (name, args, ok, result, duration_ms) in zip(calls, outcomes):
                 steps.append(
                     {
                         "key": f"tool-{len(steps)}",
@@ -633,7 +645,7 @@ class LLMAgentExecutor:
                         "kind": "tool",
                         "status": "done" if ok else "error",
                         "detail": "" if ok else str(result.get("error") or ""),
-                        "duration_ms": 0,
+                        "duration_ms": duration_ms,
                         "round": 1,
                         "tool": {
                             "name": name,

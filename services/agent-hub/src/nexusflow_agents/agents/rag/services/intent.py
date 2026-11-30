@@ -4,7 +4,7 @@ from typing import Any, Protocol
 
 import httpx
 
-VALID_INTENTS = {"knowledge_qa", "chitchat", "clarify", "skill"}
+VALID_INTENTS = {"knowledge_qa", "chitchat", "clarify", "skill", "nl2sql"}
 
 
 class IntentClassifier(Protocol):

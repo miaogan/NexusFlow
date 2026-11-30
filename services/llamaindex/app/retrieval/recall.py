@@ -239,6 +239,131 @@ def _graph_recall(query: str, top_k: int, filters: dict[str, str]) -> list[Chunk
     return query_graph(graph, query, top_k)
 
 
+def expand_parent_context(
+    chunks: list[Chunk],
+    filters: dict[str, str],
+    window: int = 1,
+    max_chunks: int = 12,
+    max_chars: int = 4000,
+) -> list[Chunk]:
+    """Re-join neighbouring chunks of the same document.
+
+    Tables and long sections are often split across several chunks. After
+    retrieval we expand each hit by ``window`` neighbours on both sides and
+    merge overlapping windows, so the generator sees the surrounding text
+    instead of a fragment. Documents indexed before ``chunk_index`` existed are
+    returned unchanged.
+    """
+    if not chunks or window <= 0:
+        return chunks
+
+    grouped: dict[str, list[Chunk]] = {}
+    passthrough: list[Chunk] = []
+    for chunk in chunks:
+        task_id = str(chunk.meta.get("task_id") or "")
+        try:
+            index = int(chunk.meta.get("chunk_index", ""))
+        except (TypeError, ValueError):
+            index = -1
+        if not task_id or index < 0:
+            passthrough.append(chunk)
+            continue
+        grouped.setdefault(task_id, []).append(chunk)
+
+    if not grouped:
+        return chunks
+
+    from qdrant_client import models as qmodels
+
+    collection = _collection(filters)
+    client = _qdrant_client(collection)
+    if not client.collection_exists(collection):
+        return chunks
+
+    def load_rows(task_id: str) -> list[Chunk]:
+        must = [
+            qmodels.FieldCondition(key="task_id", match=qmodels.MatchValue(value=task_id))
+        ]
+        tenant = filters.get("tenant_id", "")
+        if tenant:
+            must.append(
+                qmodels.FieldCondition(
+                    key="tenant_id", match=qmodels.MatchValue(value=tenant)
+                )
+            )
+        points, _ = client.scroll(
+            collection_name=collection,
+            scroll_filter=qmodels.Filter(must=must),
+            limit=500,
+            with_payload=True,
+            with_vectors=False,
+        )
+        rows = [chunk for point in points if (chunk := _chunk_from_point(point, "parent"))]
+        rows.sort(key=lambda item: int(item.meta.get("chunk_index") or 0))
+        return rows
+
+    expanded: list[Chunk] = list(passthrough)
+    for task_id, hits in grouped.items():
+        rows = load_rows(task_id)
+        if not rows:
+            expanded.extend(hits)
+            continue
+        position = {
+            int(row.meta.get("chunk_index") or 0): idx for idx, row in enumerate(rows)
+        }
+        ranges: list[tuple[int, int]] = []
+        for hit in hits:
+            index = int(hit.meta.get("chunk_index") or 0)
+            if index not in position:
+                continue
+            start = max(0, position[index] - window)
+            end = min(len(rows), position[index] + window + 1)
+            ranges.append((start, end))
+        if not ranges:
+            expanded.extend(hits)
+            continue
+        ranges.sort()
+        merged: list[tuple[int, int]] = []
+        for start, end in ranges:
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        for start, end in merged:
+            best = max(
+                (
+                    hit
+                    for hit in hits
+                    if start <= position.get(int(hit.meta.get("chunk_index") or 0), -1) < end
+                ),
+                key=lambda item: item.score,
+                default=None,
+            )
+            if best is None:
+                continue
+            content = "\n\n".join(row.content for row in rows[start:end])
+            if len(content) > max_chars:
+                content = content[:max_chars]
+            meta = dict(best.meta)
+            meta["parent_id"] = task_id
+            meta["parent_expanded"] = "true"
+            meta["chunk_window"] = (
+                f"{rows[start].meta.get('chunk_index')}-{rows[end - 1].meta.get('chunk_index')}"
+            )
+            expanded.append(
+                Chunk(
+                    chunk_id=best.chunk_id,
+                    content=content,
+                    score=best.score,
+                    meta=meta,
+                    source=best.source,
+                )
+            )
+
+    expanded.sort(key=lambda item: item.score, reverse=True)
+    return expanded[:max_chunks]
+
+
 def retrieve(route, query: str, filters: dict[str, str]) -> list[Chunk]:
     """Dispatch one recall route. Heavy imports stay inside the branches so
     the API can boot without optional integrations installed."""

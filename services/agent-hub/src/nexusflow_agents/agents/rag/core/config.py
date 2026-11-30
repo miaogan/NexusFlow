@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     score_threshold: float = 0.0
     adaptive_top_k_enabled: bool = True
 
+    # Structured data routing: intents classified as nl2sql run a guarded,
+    # read-only workflow query. Failures degrade to knowledge QA.
+    nl2sql_enabled: bool = True
+    nl2sql_timeout_seconds: float = 15.0
+    nl2sql_max_display_rows: int = 20
+
     # Independent intent agent (LangGraph supervisor step). Empty or
     # unreachable -> fall back to knowledge QA so chat keeps working.
     intent_url: str = "http://127.0.0.1:8002"

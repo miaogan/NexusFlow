@@ -949,3 +949,103 @@ def test_sandbox_log_fallback_keeps_only_tail_lines() -> None:
     assert len(steps) == 12
     assert steps[0]["label"] == "line-8"
     assert steps[-1]["label"] == "line-19"
+
+
+class FakeNL2SQL:
+    def __init__(self, answer: str | None = "nl2sql answer") -> None:
+        self.answer = answer
+        self.calls: list[dict[str, Any]] = []
+
+    def query(
+        self,
+        question: str,
+        tenant_id: str = "",
+        user_id: str = "",
+        trace_id: str = "",
+    ) -> str | None:
+        self.calls.append(
+            {"question": question, "tenant": tenant_id, "user": user_id}
+        )
+        return self.answer
+
+
+def test_chat_routes_nl2sql_intent_to_read_only_query() -> None:
+    store = InMemoryConversationStore()
+    graph = FakeGraph()
+    nl2sql = FakeNL2SQL("| 订单数 |\n| --- |\n| 42 |")
+    service = ChatService(
+        store,
+        graph,
+        Settings(_env_file=None),
+        StaticIntent("nl2sql"),
+        nl2sql=nl2sql,
+    )
+
+    resp = service.chat(ChatRequest(message="统计有多少订单"), "t1", "u1", None)
+
+    assert resp.answer.startswith("| 订单数 |")
+    assert resp.citations == []
+    assert graph.calls == []
+    assert nl2sql.calls[0]["question"] == "统计有多少订单"
+    assert nl2sql.calls[0]["tenant"] == "t1"
+
+
+def test_chat_stream_routes_nl2sql_intent() -> None:
+    store = InMemoryConversationStore()
+    service = ChatService(
+        store,
+        FakeGraph(),
+        Settings(_env_file=None),
+        StaticIntent("nl2sql"),
+        nl2sql=FakeNL2SQL("| 销售额 |\n| --- |\n| 100 |"),
+    )
+
+    events = _collect_stream(
+        service, ChatRequest(message="上个月销售额是多少"), "t1", "u1"
+    )
+
+    assert any(
+        event.get("stage") == "nl2sql" and event.get("status") == "start"
+        for event in events
+    )
+    tokens = "".join(e["content"] for e in events if e["type"] == "token")
+    assert tokens.startswith("| 销售额 |")
+    assert events[-1]["answer"].startswith("| 销售额 |")
+    assert events[-1]["citations"] == []
+
+
+def test_chat_falls_back_to_rag_when_nl2sql_unavailable() -> None:
+    store = InMemoryConversationStore()
+    graph = FakeGraph()
+    service = ChatService(
+        store,
+        graph,
+        Settings(_env_file=None),
+        StaticIntent("nl2sql"),
+        nl2sql=FakeNL2SQL(None),
+    )
+
+    resp = service.chat(ChatRequest(message="统计有多少订单"), "t1", "u1", None)
+
+    assert resp.answer == "generated answer"
+    assert len(graph.calls) == 1
+
+
+def test_chat_stream_falls_back_when_nl2sql_unavailable() -> None:
+    store = InMemoryConversationStore()
+    graph = FakeStreamGraph()
+    service = ChatService(
+        store,
+        graph,
+        Settings(_env_file=None),
+        StaticIntent("nl2sql"),
+    )
+
+    events = _collect_stream(service, ChatRequest(message="统计有多少订单"), "t1", "u1")
+
+    assert any(
+        event.get("stage") == "nl2sql" and event.get("status") == "degraded"
+        for event in events
+    )
+    assert events[-1]["answer"] == "hello world"
+    assert len(graph.retrieve_calls) == 1

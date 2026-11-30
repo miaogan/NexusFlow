@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from nexusflow_agents.agents.intent.schemas import IntentResult
 
 GREETINGS = (
@@ -43,6 +45,43 @@ QUESTION_HINTS = (
     "解释",
     "区别",
 )
+
+# 结构化数据问题：命中业务指标或统计措辞时走 NL2SQL 只读查询。
+DATA_HINTS = (
+    "统计",
+    "总数",
+    "数量",
+    "多少条",
+    "多少行",
+    "几条",
+    "排名",
+    "排行",
+    "销售额",
+    "营收",
+    "占比",
+    "比例",
+    "同比",
+    "环比",
+    "平均值",
+    "均值",
+    "求和",
+    "明细",
+    "数据库",
+    "数据表",
+    "sql",
+)
+# 文档类问题即便带指标词也应走知识库检索。
+DOC_HINTS = ("文档", "知识库", "资料", "手册", "wiki")
+
+_TOP_N = re.compile(r"\btop\s*\d{1,3}\b")
+
+
+def _looks_like_data_query(lowered: str) -> bool:
+    if any(hint in lowered for hint in DOC_HINTS):
+        return False
+    return bool(_TOP_N.search(lowered)) or any(
+        hint in lowered for hint in DATA_HINTS
+    )
 
 
 def match_skill(message: str, skills: list[str] | None) -> str | None:
@@ -92,6 +131,15 @@ def classify_rules(
             need_retrieval=False,
             skill=skill,
             reason=f"命中技能 {skill}",
+            source="rules",
+        )
+
+    if _looks_like_data_query(lowered):
+        return IntentResult(
+            intent="nl2sql",
+            confidence=0.7,
+            need_retrieval=False,
+            reason="检测到结构化数据查询，转 NL2SQL 只读查询",
             source="rules",
         )
 

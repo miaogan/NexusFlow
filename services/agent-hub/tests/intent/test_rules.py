@@ -44,3 +44,15 @@ def test_unknown_skill_is_not_selected() -> None:
     result = classify_rules("please translate this paragraph", ["expense.approval"])
     assert result.intent == "knowledge_qa"
     assert result.skill is None
+
+
+def test_data_metric_question_routes_to_nl2sql() -> None:
+    result = classify_rules("统计一下上个月各产品的销售额排名")
+    assert result.intent == "nl2sql"
+    assert result.need_retrieval is False
+
+
+def test_document_question_with_metric_word_stays_knowledge_qa() -> None:
+    result = classify_rules("文档里对订单数量的统计是怎么解释的？")
+    assert result.intent == "knowledge_qa"
+    assert result.need_retrieval is True

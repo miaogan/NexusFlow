@@ -27,6 +27,7 @@ from nexusflow_agents.agents.rag.services.corrected import (
 from nexusflow_agents.agents.rag.services.intent import HttpIntentClassifier, IntentClassifier
 from nexusflow_agents.agents.rag.services.llm import current_usage
 from nexusflow_agents.agents.rag.services.memory import ConversationMemory, HttpMemoryClient
+from nexusflow_agents.agents.rag.services.nl2sql import NL2SQLService
 from nexusflow_agents.agents.rag.services.reasoning import ApprovalPending, ReasoningLoop
 from nexusflow_agents.agents.rag.services.retrieval import RetrievalUnavailable
 from nexusflow_agents.agents.rag.services.skills import SkillRouter
@@ -320,6 +321,7 @@ class ChatService:
         reasoning: ReasoningLoop | None = None,
         skills: SkillRouter | None = None,
         guardrail: GuardrailClient | None = None,
+        nl2sql: NL2SQLService | None = None,
     ) -> None:
         self._store = store
         self._graph = graph
@@ -338,6 +340,8 @@ class ChatService:
         self._reasoning = reasoning
         # Optional tenant-scoped skill router for custom SubAgents.
         self._skills = skills
+        # Optional NL2SQL routing through the workflow engine's read-only node.
+        self._nl2sql = nl2sql
         # Optional guardrail client; empty URL disables the RAG-side check.
         self._guardrail = guardrail or GuardrailClient(
             settings.guardrail_url,
@@ -885,7 +889,27 @@ class ChatService:
         trace_id = None
         subagent: dict[str, Any] | None = None
         reasoning_subagents: list[dict[str, Any]] = []
-        if intent.get("intent") == "skill":
+        if intent.get("intent") == "nl2sql":
+            nl2sql_answer = None
+            if self._nl2sql is not None:
+                nl2sql_answer = self._nl2sql.query(
+                    masked_message,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                )
+            if nl2sql_answer:
+                answer = nl2sql_answer
+            else:
+                # 引擎未配置或执行失败：降级为知识库问答，保证会话可用。
+                intent = {
+                    **intent,
+                    "intent": "knowledge_qa",
+                    "need_retrieval": True,
+                    "reason": f"{intent.get('reason') or 'NL2SQL'}；已降级为知识库问答",
+                }
+        if answer:
+            pass
+        elif intent.get("intent") == "skill":
             skill_name = str(intent.get("skill") or "")
             started_at = datetime.now(UTC).isoformat()
             started = time.monotonic()
@@ -1224,6 +1248,45 @@ class ChatService:
         # A degraded skill keeps its lineage on the fallback answer, so the
         # record is written once the reply's message id is known.
         pending_subagent: dict[str, Any] | None = None
+
+        if intent.get("intent") == "nl2sql":
+            yield {"type": "stage", "stage": "nl2sql", "status": "start"}
+            nl2sql_answer = None
+            if self._nl2sql is not None:
+                nl2sql_answer = await run_in_threadpool(
+                    self._nl2sql.query,
+                    masked_message,
+                    tenant_id,
+                    user_id,
+                    "",
+                )
+            if nl2sql_answer:
+                nl2sql_answer = session.output(nl2sql_answer)
+                yield {"type": "token", "content": nl2sql_answer}
+                msg = await self._persist_reply(
+                    conv, nl2sql_answer, [], self._usage_payload()
+                )
+                self._remember(tenant_id, user_id, masked_message, nl2sql_answer)
+                yield {"type": "stage", "stage": "nl2sql", "status": "done"}
+                yield {
+                    "type": "done",
+                    "conversation_id": self._conversation_id(conv),
+                    "message_id": msg["id"],
+                    "answer": nl2sql_answer,
+                    "citations": [],
+                    "trace_id": None,
+                    "created_at": msg["created_at"],
+                    "usage": self._usage_payload(),
+                }
+                return
+            # 引擎未配置或执行失败：降级为知识库问答，保证会话可用。
+            intent = {
+                **intent,
+                "intent": "knowledge_qa",
+                "need_retrieval": True,
+                "reason": f"{intent.get('reason') or 'NL2SQL'}；已降级为知识库问答",
+            }
+            yield {"type": "stage", "stage": "nl2sql", "status": "degraded"}
 
         if intent.get("intent") == "skill":
             skill = str(intent.get("skill") or "")

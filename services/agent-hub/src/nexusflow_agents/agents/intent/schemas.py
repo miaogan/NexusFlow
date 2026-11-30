@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-IntentLabel = Literal["knowledge_qa", "chitchat", "clarify", "skill"]
+IntentLabel = Literal["knowledge_qa", "chitchat", "clarify", "skill", "nl2sql"]
 
 
 class HistoryMessage(BaseModel):

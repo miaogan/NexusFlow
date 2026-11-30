@@ -36,12 +36,14 @@ export const INTENT_LABELS: Record<string, string> = {
   knowledge_qa: "知识问答",
   chitchat: "闲聊",
   clarify: "需澄清",
+  nl2sql: "结构化查询",
 };
 
 export const STAGE_LABELS: Record<string, string> = {
   intent: "意图识别",
   skill: "SubAgent 调用",
   retrieve: "知识检索",
+  nl2sql: "结构化查询",
   reasoning: "推理循环",
   generate: "生成回答",
   answer: "回答完成",

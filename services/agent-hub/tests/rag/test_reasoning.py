@@ -249,6 +249,68 @@ def test_reasoning_tool_emits_progress_events() -> None:
     assert events[-1]["tool_calls"] == 1
 
 
+def test_reasoning_parallel_tool_calls_run_concurrently() -> None:
+    service = ToolService(ToolRegistry())
+    for name in ("slow.a", "slow.b"):
+        service.register(
+            ToolSpec(name=name, description="slow"),
+            lambda payload, ctx: time.sleep(0.3) or {"ok": True},
+        )
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "slow.a", "args": {}, "id": "c1"},
+                {"name": "slow.b", "args": {}, "id": "c2"},
+            ],
+        ),
+        AIMessage(content="done"),
+    ]
+
+    started = time.monotonic()
+    events = _collect(_loop(responses, tools=service, tool_timeout=5))
+    elapsed = time.monotonic() - started
+
+    results = [e for e in events if e["type"] == "tool_result"]
+    # Results keep the model's call order even though execution overlaps.
+    assert [r["tool"] for r in results] == ["slow.a", "slow.b"]
+    assert all(r["ok"] for r in results)
+    assert events[-1]["answer"] == "done"
+    # Serial execution costs >=0.6s; concurrent execution stays well below it.
+    assert elapsed < 0.5
+
+
+def test_reasoning_run_parallel_tool_calls_run_concurrently() -> None:
+    service = ToolService(ToolRegistry())
+    for name in ("slow.a", "slow.b"):
+        service.register(
+            ToolSpec(name=name, description="slow"),
+            lambda payload, ctx: time.sleep(0.3) or {"ok": True},
+        )
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "slow.a", "args": {}, "id": "c1"},
+                {"name": "slow.b", "args": {}, "id": "c2"},
+            ],
+        ),
+        AIMessage(content="done"),
+    ]
+
+    started = time.monotonic()
+    outcome = _loop(responses, tools=service, tool_timeout=5).run(
+        query="hi", history=[], chunks=[]
+    )
+    elapsed = time.monotonic() - started
+
+    assert outcome.answer == "done"
+    assert outcome.tool_calls == 2
+    results = [e for e in outcome.events if e["type"] == "tool_result"]
+    assert [r["tool"] for r in results] == ["slow.a", "slow.b"]
+    assert elapsed < 0.5
+
+
 def test_reasoning_run_is_sync_equivalent() -> None:
     responses = [
         AIMessage(

@@ -97,9 +97,17 @@
   - Go `query.Fuse` 与 Python `rrf_fuse` 均保留最高分来源；单测覆盖
 - [x] P0-5 记忆 CRUD + TTL
   - `PUT/DELETE /v1/memories/{id}`；`expires_at` + `MEMORY_TTL_DAYS`；过期项在检索/list 中过滤
-- [ ] P1-6 父文档回溯
-- [ ] P1-7 NL2SQL 意图分流
-- [ ] P1-8 工具并行调用
+- [x] P1-6 父文档回溯
+  - 切块写入 `parent_id` / `chunk_index` / `chunk_count`；检索后按 `task_id` 回捞相邻块并按窗口合并
+  - `recall.expand_parent_context` + `pipeline` 调用；开关：`LLAMAINDEX_PARENT_EXPAND_ENABLED`、`_WINDOW`、`_MAX_CHUNKS`、`_MAX_CHARS`
+  - 旧数据无 `chunk_index` 时原样返回；结果按分数排序并截断
+- [x] P1-7 NL2SQL 意图分流
+  - 意图标签新增 `nl2sql`（LLM 提示 + 规则兜底）；`rag/services/nl2sql.py` 提交单节点 DAG 到工作流引擎
+  - 只读 SQL 校验、行数上限与超时由工作流引擎 `NL2SQL_*` 配置；执行失败自动降级为知识库问答
+  - 审计动作 `nl2sql.query`；开关：`RAG_NL2SQL_ENABLED`、`RAG_NL2SQL_TIMEOUT_SECONDS`、`RAG_NL2SQL_MAX_DISPLAY_ROWS`
+- [x] P1-8 工具并行调用
+  - 同步路径 `ThreadPoolExecutor`，流式路径 `asyncio.gather`；结果按模型调用顺序回放，重复/超预算调用补发失败结果
+  - 单测断言两个 0.3s 工具并发总耗时 < 0.5s
 - [ ] P2-9 HTTP / LLM 工作流节点
 - [ ] P2-10 增量索引
 - [ ] P2-11 多模态

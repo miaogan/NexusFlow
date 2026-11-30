@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     rrf_k: int = 60
     feedback_path: str = "/tmp/nexusflow-feedback.jsonl"
 
+    # Parent-document backtracking: re-join neighbouring chunks of the same
+    # document so tables and long sections are not returned in fragments.
+    parent_expand_enabled: bool = True
+    parent_expand_window: int = 1
+    parent_expand_max_chunks: int = 12
+    parent_expand_max_chars: int = 4000
+
     # LightRAG-style graph route. With an LLM configured, entities/relations are
     # extracted by the model; otherwise (or on failure) the route degrades to a
     # co-occurrence word graph built from the same chunks.

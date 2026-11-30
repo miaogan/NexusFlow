@@ -45,6 +45,12 @@ def build_nodes(markdown: str, strategy: str, metadata: dict[str, str]):
     for index, node in enumerate(nodes):
         node.metadata.update(metadata)
         node.metadata.setdefault("tenant_id", metadata.get("tenant_id", "default"))
+        # Parent-document backtracking: adjacent chunks of the same task can be
+        # re-joined at retrieval time so tables and long sections stay intact.
+        if task_id:
+            node.metadata["parent_id"] = task_id
+        node.metadata["chunk_index"] = str(index)
+        node.metadata["chunk_count"] = str(len(nodes))
         image_urls = _image_urls(node.get_content())
         if image_urls:
             # Stored as a JSON string because Qdrant payload values are strings.

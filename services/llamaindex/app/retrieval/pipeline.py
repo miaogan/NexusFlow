@@ -6,7 +6,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.retrieval.fusion import rrf_fuse
-from app.retrieval.recall import RecallUnavailable, retrieve
+from app.retrieval.recall import RecallUnavailable, expand_parent_context, retrieve
 from app.retrieval.rerank import rerank
 from app.schemas import RecallRoute, RetrievedChunk, SearchRequest, SearchResponse
 
@@ -58,6 +58,19 @@ async def search(request: SearchRequest) -> SearchResponse:
             logger.warning("rerank failed, falling back to RRF: %s", exc)
 
     fused = fused[: max(1, request.final_top_n)]
+
+    if settings.parent_expand_enabled and fused:
+        try:
+            fused = await run_in_threadpool(
+                expand_parent_context,
+                fused,
+                filters,
+                settings.parent_expand_window,
+                settings.parent_expand_max_chunks,
+                settings.parent_expand_max_chars,
+            )
+        except Exception as exc:  # best-effort: keep the original chunks
+            logger.warning("parent context expansion failed: %s", exc)
 
     return SearchResponse(
         chunks=[

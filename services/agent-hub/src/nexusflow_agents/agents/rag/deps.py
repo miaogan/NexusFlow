@@ -12,6 +12,7 @@ from nexusflow_agents.agents.rag.services.hub_agents import (
     HubSummarizer,
 )
 from nexusflow_agents.agents.rag.services.llm import AnswerGenerator
+from nexusflow_agents.agents.rag.services.nl2sql import NL2SQLService
 from nexusflow_agents.agents.rag.services.query_plan import QueryPlanner
 from nexusflow_agents.agents.rag.services.reasoning import ReasoningLoop
 from nexusflow_agents.agents.rag.services.retrieval import GatewayRetriever
@@ -96,6 +97,19 @@ def get_reasoning() -> ReasoningLoop | None:
 
 
 @lru_cache
+def get_nl2sql() -> NL2SQLService:
+    settings = get_settings()
+    hub_settings = get_hub_settings()
+    return NL2SQLService(
+        hub_settings.workflow_url,
+        hub_settings.workflow_service_token,
+        timeout_seconds=settings.nl2sql_timeout_seconds,
+        max_display_rows=settings.nl2sql_max_display_rows,
+        enabled=settings.nl2sql_enabled,
+    )
+
+
+@lru_cache
 def get_intent_classifier() -> HubIntentClassifier:
     return HubIntentClassifier()
 
@@ -132,4 +146,5 @@ def get_service() -> ChatService:
         get_corrected_provider(),
         get_reasoning(),
         get_skill_router(),
+        nl2sql=get_nl2sql(),
     )

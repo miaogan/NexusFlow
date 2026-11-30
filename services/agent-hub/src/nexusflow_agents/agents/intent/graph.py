@@ -25,6 +25,8 @@ SYSTEM_PROMPT = (
     "- knowledge_qa：需要查询知识库/文档才能回答的问题，need_retrieval=true。\n"
     "- chitchat：问候、感谢、寒暄，need_retrieval=false。\n"
     "- clarify：意图不明确、指代不清，或请求当前系统不支持的操作，need_retrieval=false。\n"
+    "- nl2sql：用户询问业务库中的指标、统计、排名、明细等结构化数据（如订单数、销售额、top N），"
+    "需要执行只读 SQL 才能回答，need_retrieval=false。询问文档内容时仍用 knowledge_qa。\n"
     "- skill：用户请求明确匹配某个可用技能，need_retrieval=false，并在 skill 中填写技能名。\n"
     "只能选择“可用技能”列表中存在的技能，不要编造技能名。\n"
     "判断依据：最后一条用户消息，结合最近对话上下文。"

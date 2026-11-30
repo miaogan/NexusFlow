@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -243,7 +244,8 @@ class ReasoningLoop:
                 messages.append(
                     AIMessage(content=text, tool_calls=tool_calls)
                 )
-                for call in tool_calls:
+                if len(tool_calls) == 1:
+                    call = tool_calls[0]
                     name = str(call.get("name") or "")
                     args = call.get("args") or {}
                     if not isinstance(args, dict):
@@ -266,6 +268,67 @@ class ReasoningLoop:
                     messages.append(
                         ToolMessage(content=_tool_payload(result), tool_call_id=call_id)
                     )
+                else:
+                    # Several tool calls in one turn: run the independent ones
+                    # concurrently, then replay results in the model's order.
+                    prepared: dict[int, tuple[str, bool, Any]] = {}
+                    runnable: list[tuple[int, str, dict[str, Any]]] = []
+                    for index, call in enumerate(tool_calls):
+                        name = str(call.get("name") or "")
+                        args = call.get("args") or {}
+                        if not isinstance(args, dict):
+                            args = {"value": args}
+                        yield {"type": "tool_call", "tool": name, "args": args}
+                        fingerprint = _fingerprint(name, args)
+                        if (
+                            fingerprint in seen
+                            or calls >= self._settings.reasoning_tool_budget
+                        ):
+                            prepared[index] = (
+                                name,
+                                False,
+                                {"error": "duplicate or over-budget tool call"},
+                            )
+                            continue
+                        seen.add(fingerprint)
+                        calls += 1
+                        runnable.append((index, name, args))
+
+                    async def run_one(item: tuple[int, str, dict[str, Any]]):
+                        index, name, args = item
+                        timeout = self._settings.reasoning_tool_timeout_seconds
+                        try:
+                            ok, result = await asyncio.wait_for(
+                                asyncio.to_thread(self._invoke_tool, name, args, ctx),
+                                timeout=timeout if timeout > 0 else None,
+                            )
+                            return index, ok, result
+                        except TimeoutError:
+                            return index, False, {
+                                "error": f"tool timed out after {timeout:g}s"
+                            }
+
+                    if runnable:
+                        name_by_index = {idx: name for idx, name, _ in runnable}
+                        for index, ok, result in await asyncio.gather(
+                            *(run_one(item) for item in runnable)
+                        ):
+                            prepared[index] = (name_by_index[index], ok, result)
+
+                    for index, call in enumerate(tool_calls):
+                        name, ok, result = prepared[index]
+                        yield {
+                            "type": "tool_result",
+                            "tool": name,
+                            "ok": ok,
+                            "result": result,
+                        }
+                        messages.append(
+                            ToolMessage(
+                                content=_tool_payload(result),
+                                tool_call_id=str(call.get("id") or ""),
+                            )
+                        )
             else:
                 stopped = "max_turns"
                 final = await llm.ainvoke(messages)
@@ -414,7 +477,9 @@ class ReasoningLoop:
                 outcome.stopped = "answer"
                 break
             messages.append(AIMessage(content=text, tool_calls=tool_calls))
-            for call in tool_calls:
+            prepared: dict[int, tuple[str, dict[str, Any], bool, Any]] = {}
+            runnable: list[tuple[int, str, dict[str, Any]]] = []
+            for index, call in enumerate(tool_calls):
                 name = str(call.get("name") or "")
                 args = call.get("args") or {}
                 if not isinstance(args, dict):
@@ -424,14 +489,45 @@ class ReasoningLoop:
                     {"type": "tool_call", "tool": name, "args": args}
                 )
                 if fingerprint in seen or outcome.tool_calls >= self._settings.reasoning_tool_budget:
-                    ok, result = False, {"error": "duplicate or over-budget tool call"}
+                    prepared[index] = (
+                        name,
+                        args,
+                        False,
+                        {"error": "duplicate or over-budget tool call"},
+                    )
+                    continue
+                seen.add(fingerprint)
+                outcome.tool_calls += 1
+                runnable.append((index, name, args))
+
+            def invoke(item: tuple[int, str, dict[str, Any]]):
+                index, name, args = item
+                ok, result = self._invoke_tool(name, args, ctx)
+                return index, name, ok, result
+
+            executed_indices: set[int] = set()
+            if runnable:
+                if len(runnable) == 1:
+                    executed = [invoke(runnable[0])]
                 else:
-                    seen.add(fingerprint)
-                    outcome.tool_calls += 1
-                    ok, result = self._invoke_tool(name, args, ctx)
+                    # Independent tool calls in one turn execute concurrently.
+                    with ThreadPoolExecutor(max_workers=min(4, len(runnable))) as pool:
+                        executed = list(pool.map(invoke, runnable))
+                for index, name, ok, result in executed:
+                    executed_indices.add(index)
+                    prepared[index] = (name, {}, ok, result)
+                    outcome.events.append(
+                        {"type": "tool_result", "tool": name, "ok": ok, "result": result}
+                    )
+            for index, (name, _, ok, result) in prepared.items():
+                if index in executed_indices:
+                    continue
                 outcome.events.append(
                     {"type": "tool_result", "tool": name, "ok": ok, "result": result}
                 )
+
+            for index, call in enumerate(tool_calls):
+                name, args, _, result = prepared[index]
                 messages.append(
                     ToolMessage(
                         content=_tool_payload(result),
