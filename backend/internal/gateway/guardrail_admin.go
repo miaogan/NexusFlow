@@ -24,6 +24,15 @@ type GuardrailAdminStore interface {
 	Stats(ctx context.Context, tenant string, window time.Duration) (guardrailstore.Stats, error)
 }
 
+// fallbackPolicy returns the global policy file shared with llm-gateway, or the
+// built-in policy when no file was mounted.
+func (g *Gateway) fallbackPolicy() []byte {
+	if len(g.guardrailPolicy) > 0 {
+		return g.guardrailPolicy
+	}
+	return llmgateway.DefaultPolicyJSON()
+}
+
 func (g *Gateway) requireGuardrailStore(c *gin.Context) bool {
 	if g.guardrail == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
@@ -50,7 +59,7 @@ func (g *Gateway) getGuardrailPolicy(c *gin.Context) {
 			"tenant_id":      principal.TenantID,
 			"found":          false,
 			"mode":           "inherit",
-			"default_policy": json.RawMessage(llmgateway.DefaultPolicyJSON()),
+			"default_policy": json.RawMessage(g.fallbackPolicy()),
 		})
 		return
 	}
@@ -145,7 +154,7 @@ func (g *Gateway) scanGuardrailText(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "text is required"})
 		return
 	}
-	policy := llmgateway.DefaultPolicyJSON()
+	policy := g.fallbackPolicy()
 	if g.guardrail != nil {
 		record, err := g.guardrail.GetPolicy(c.Request.Context(), principal.TenantID)
 		if err != nil {

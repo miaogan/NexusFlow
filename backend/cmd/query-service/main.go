@@ -12,6 +12,7 @@ import (
 	"github.com/nexusflow/nexusflow/backend/internal/platform/grpcserver"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/log"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/metrics"
+	"github.com/nexusflow/nexusflow/backend/internal/platform/tracing"
 	"github.com/nexusflow/nexusflow/backend/internal/query"
 	pb "github.com/nexusflow/nexusflow/backend/pb/vectorization/v1"
 	"google.golang.org/grpc"
@@ -44,6 +45,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Emit spans to the shared store so the gateway trace viewer can render the
+	// recall / fusion / rerank breakdown in multi-process deployments.
+	tracer := tracing.NewFromEnv(logger)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = tracer.Shutdown(shutdownCtx)
+	}()
+
 	var reranker query.Reranker
 	if cfg.RerankURL != "" {
 		reranker = query.NewHTTPReranker(query.RerankerConfig{
@@ -67,6 +77,7 @@ func main() {
 
 	engine := query.NewEngine(logger, reranker,
 		query.WithFeedbackPenalty(query.NewFeedbackPenalty(feedback.NewNegativeCounter(feedbackStore))),
+		query.WithTracer(tracer),
 	)
 	if cfg.LlamaIndexURL != "" {
 		// Production path: vector/bm25/graph all read the real Qdrant index that

@@ -708,7 +708,8 @@ make test-eval          # 归因与输出的标准库单测
 
 | 实现 | 触发条件 | 用途 |
 | --- | --- | --- |
-| `MemoryTracer` | `APP_ENV=dev` 或 `TRACING_MEMORY=true` | 进程内保留最近 500 条 trace，驱动控制台"链路分解"面板 |
+| `RedisTracer` | `TRACING_REDIS_ADDR` 非空（Compose/K8s 默认） | span 写入 Redis（TTL 默认 30m，保留最近 500 条 trace），跨进程共享，驱动控制台"链路分解"面板 |
+| `MemoryTracer` | `APP_ENV=dev` 或 `TRACING_MEMORY=true` | 进程内保留最近 500 条 trace，仅单进程（`dev-all`）场景可用 |
 | `LangfuseTracer` | `LANGFUSE_BASE_URL` 非空 | 批量导出到 Langfuse（`trace-create` / `span-create` / `score-create`），Basic 鉴权，2s 或满 50 条触发 flush |
 | `NoopTracer` | 默认 | 零开销，不记录也不导出 |
 

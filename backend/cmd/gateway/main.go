@@ -14,9 +14,11 @@ import (
 	"github.com/nexusflow/nexusflow/backend/internal/feedback"
 	"github.com/nexusflow/nexusflow/backend/internal/gateway"
 	"github.com/nexusflow/nexusflow/backend/internal/guardrailstore"
+	"github.com/nexusflow/nexusflow/backend/internal/llmgateway"
 	"github.com/nexusflow/nexusflow/backend/internal/metering"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/httpserver"
 	"github.com/nexusflow/nexusflow/backend/internal/platform/log"
+	"github.com/nexusflow/nexusflow/backend/internal/platform/tracing"
 	"github.com/nexusflow/nexusflow/backend/internal/revocation"
 	"github.com/nexusflow/nexusflow/backend/internal/store"
 	"github.com/nexusflow/nexusflow/backend/internal/webhook"
@@ -31,6 +33,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Shared tracer for the console trace viewer (Redis in Compose/K8s).
+	tracer := tracing.NewFromEnv(logger)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = tracer.Shutdown(shutdownCtx)
+	}()
 
 	objects, err := store.NewLocalObjectStore(cfg.ObjectStoreDir, cfg.ObjectStoreBase)
 	if err != nil {
@@ -77,6 +87,24 @@ func main() {
 		} else {
 			guardStore = store
 			defer guardStore.Close()
+		}
+	}
+
+	// Share the runtime policy file so console dry-runs match llm-gateway.
+	var guardPolicy []byte
+	if cfg.GuardrailPolicyFile != "" {
+		data, readErr := os.ReadFile(cfg.GuardrailPolicyFile)
+		switch {
+		case readErr != nil:
+			logger.Warn("guardrail policy file unavailable, using built-in policy",
+				"path", cfg.GuardrailPolicyFile, "error", readErr)
+		default:
+			if err := llmgateway.ValidatePolicyJSON(data); err != nil {
+				logger.Warn("guardrail policy file invalid, using built-in policy",
+					"path", cfg.GuardrailPolicyFile, "error", err)
+			} else {
+				guardPolicy = data
+			}
 		}
 	}
 
@@ -150,7 +178,9 @@ func main() {
 			MaxQueries:      cfg.QuotaMaxQueriesPerMonth,
 		}),
 		gateway.WithTokenBlacklist(blacklist),
+		gateway.WithTracer(tracer),
 		gateway.WithGuardrail(guardStore),
+		gateway.WithGuardrailPolicy(guardPolicy),
 	)
 
 	srv := &http.Server{

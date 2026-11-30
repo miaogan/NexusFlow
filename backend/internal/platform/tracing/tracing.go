@@ -77,6 +77,13 @@ type Tracer interface {
 	Shutdown(ctx context.Context) error
 }
 
+// TraceStore is implemented by tracers that can read recorded traces back.
+// The console trace viewer uses it to render per-stage breakdowns.
+type TraceStore interface {
+	Traces() []*Trace
+	Trace(id string) (*Trace, bool)
+}
+
 type startConfig struct {
 	attributes map[string]any
 	input      any

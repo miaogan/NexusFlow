@@ -73,6 +73,9 @@ type Gateway struct {
 	webhookToken string
 	// guardrail exposes tenant policies and audit events when a database is set.
 	guardrail GuardrailAdminStore
+	// guardrailPolicy is the process-level policy file shared with llm-gateway.
+	// It backs dry-run scans and the inherit view when a tenant has no override.
+	guardrailPolicy []byte
 }
 
 // Option configures a Gateway at construction time.
@@ -166,6 +169,16 @@ func WithGuardrail(store GuardrailAdminStore) Option {
 	return func(g *Gateway) {
 		if store != nil {
 			g.guardrail = store
+		}
+	}
+}
+
+// WithGuardrailPolicy sets the global policy used when a tenant inherits, so
+// console dry-runs match what llm-gateway enforces at runtime.
+func WithGuardrailPolicy(policy []byte) Option {
+	return func(g *Gateway) {
+		if len(policy) > 0 {
+			g.guardrailPolicy = policy
 		}
 	}
 }
@@ -906,9 +919,12 @@ func (g *Gateway) search(c *gin.Context) {
 	})
 }
 
-func (g *Gateway) memoryTracer() (*tracing.MemoryTracer, bool) {
-	m, ok := g.tracer.(*tracing.MemoryTracer)
-	return m, ok
+func (g *Gateway) traceStore() (tracing.TraceStore, bool) {
+	if g.tracer == nil {
+		return nil, false
+	}
+	store, ok := g.tracer.(tracing.TraceStore)
+	return store, ok
 }
 
 type feedbackReq struct {
@@ -979,7 +995,7 @@ func (g *Gateway) submitFeedback(c *gin.Context) {
 		return
 	}
 
-	if body.TraceID != "" {
+	if body.TraceID != "" && g.tracer != nil {
 		ctx, _ := g.callerContext(c)
 		if err := g.tracer.AddScore(ctx, body.TraceID, name, value, body.Comment); err != nil {
 			g.logger.Warn("export feedback score failed", "trace", body.TraceID, "error", err)
@@ -1041,12 +1057,12 @@ func (g *Gateway) listFeedback(c *gin.Context) {
 }
 
 func (g *Gateway) listTraces(c *gin.Context) {
-	m, ok := g.memoryTracer()
+	store, ok := g.traceStore()
 	if !ok {
 		c.JSON(http.StatusOK, gin.H{"traces": []any{}, "enabled": false})
 		return
 	}
-	traces := m.Traces()
+	traces := store.Traces()
 	const limit = 50
 	if len(traces) > limit {
 		traces = traces[:limit]
@@ -1055,12 +1071,12 @@ func (g *Gateway) listTraces(c *gin.Context) {
 }
 
 func (g *Gateway) getTrace(c *gin.Context) {
-	m, ok := g.memoryTracer()
+	store, ok := g.traceStore()
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"error": "trace viewer disabled (set TRACING_MEMORY=true or configure LANGFUSE)"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "trace viewer disabled (set TRACING_REDIS_ADDR, TRACING_MEMORY=true or configure LANGFUSE)"})
 		return
 	}
-	tr, ok := m.Trace(c.Param("id"))
+	tr, ok := store.Trace(c.Param("id"))
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "trace not found"})
 		return
