@@ -288,6 +288,17 @@ PENDING -> FETCHED -> PARSING -> PARSED
 
 投递采用 HTTP POST，body 为 `{id,type,tenant_id,created_at,data}`，签名头为 `X-NexusFlow-Signature: sha256=HMAC_SHA256(secret, body)`，另有 `X-NexusFlow-Event` / `X-NexusFlow-Delivery` / `X-NexusFlow-Timestamp`。目标策略默认拒绝回环/私网/链路本地地址，并在创建与每次投递时重新解析主机（`WEBHOOK_ALLOW_PRIVATE` 可放宽）；`WEBHOOK_ALLOWED_HOSTS` 支持精确域名与 `*.suffix` 通配白名单，在创建和每次 Dial 时校验。非 2xx 或网络错误按指数退避重试（默认 5 次，基数 1s，上限 60s），每条订阅独立投递并记录响应码与响应体（截断 2KB）；订阅删除时级联清理投递日志。运维接口提供 `test`（合成 `webhook.test`）、`rotate-secret`（轮换密钥）、`deliveries/{id}/replay`（单条重放）与 `dead-letters/replay`（批量重放 FAILED，原记录标记 `REPLAYED`），均异步执行并写入投递日志。
 
+### 6.8 LLM 出入门禁
+
+`backend/internal/llmgateway` 内置本地规则引擎，对模型输入与输出执行统一策略，避免违规内容直达用户，也避免“静默降级”不可观测。
+
+- 执行点：入口与输出检查在 `llm-gateway`；RAG 的输入检查在 agent-hub 检索前完成，通过 `POST /internal/guardrail/check` 复用同一策略，避免把检索片段当作用户输入误判。请求携带 `x-nexusflow-surface: rag`、`x-nexusflow-guardrail: input-checked` 与可选 `x-service-token`。
+- 检测：NFKC 归一化、全角/零宽/同形字处理、分隔符折叠；Aho-Corasick 分类词表；提示注入正则；密钥模式；allowlist。输出命中 `mask` 替换为「[内容已屏蔽]」，`block` / `review` 返回 `finish_reason=content_filter`。
+- 流式：SSE 持有窗口（默认 64 字符）加重叠扫描，命中即停止读取上游并补 `content_filter` 结束块；已输出的窗口外内容无法撤回，前端以拒答卡片覆盖。
+- 策略：`GUARDRAIL_POLICY_FILE` 为全局默认；配置 `GUARDRAIL_DATABASE_URL` 后支持租户覆盖表 `guardrail_policies`，租户 `mode` 优先于进程级配置，缓存 30 秒。模式为 `off|observe|enforce`，默认 `observe`。
+- 事件：命中写入 `guardrail_events`（哈希、长度、分类、分数、耗时，不落原文）；`GET /v1/guardrail/events`、`/v1/guardrail/stats` 查询，控制台 `/guardrail` 可编辑策略、干跑与查看事件。
+- 边界：本地档位不加载模型、不接厂商 API；中文语义分类依赖云 LLM 自带过滤。LLM Guard 侧车与内容安全 API 属于标准/企业增强，需要额外资源。
+
 ## 7. 动态节点弹性伸缩
 
 当某阶段阻塞时自动扩容，是本系统的关键工程能力。LlamaIndex 服务因 CPU+网络混合负载特征，同样纳入统一扩缩容体系。方案分为集群级与应用级两层。

@@ -278,6 +278,15 @@ OPENSANDBOX_TEST_IMAGE=opensandbox/code-interpreter:latest \
 - 配额：`LLM_DAILY_TOKEN_LIMIT > 0` 时按租户 + UTC 日预扣 token，超限前置返回 `429 quota_exceeded`；多副本部署使用 `LLM_QUOTA_DRIVER=redis`。
 - 客户端若未设置 `max_tokens`，按 512 预留额度，响应后按实际 `usage.total_tokens` 修正。
 
+**LLM 内容门禁**
+
+- 默认本地规则，不新增服务或模型：`GUARDRAIL_MODE=off|observe|enforce`（默认 `observe`），全局策略来自 `GUARDRAIL_POLICY_FILE`。
+- 租户策略与事件需要 `GUARDRAIL_DATABASE_URL`；Compose 默认指向平台 PostgreSQL，启动幂等建表 `guardrail_policies` / `guardrail_events`。未配置时策略页返回 503，但文件策略与规则引擎照常工作。
+- RAG 输入检查：`RAG_GUARDRAIL_URL` 指向 `http://llm-gateway:8082`，`RAG_GUARDRAIL_TOKEN` 与 `GUARDRAIL_SERVICE_TOKEN` 保持一致；`RAG_GUARDRAIL_FAIL_MODE=open|closed` 控制检查服务不可用时的行为。
+- 输出检查与流式窗口在 `llm-gateway` 完成，命中返回 `finish_reason=content_filter`；控制台 `/guardrail` 需要 `guardrail:read`，保存策略需要 `guardrail:write`。
+- 回滚：设 `GUARDRAIL_MODE=off` 立即停止扫描；删除租户策略即恢复继承全局。
+- LLM Guard 侧车、中文内容安全 API 与告警属于 P3+ 增强，需要额外资源，本地档位不启用。
+
 **API Key 与 OpenAI 兼容端点**
 
 - 存储：`API_KEY_DRIVER=memory|postgres`；Postgres 需 `API_KEY_DATABASE_URL`，启动幂等创建 `api_keys`，多副本必须使用 Postgres（或共享库）。
