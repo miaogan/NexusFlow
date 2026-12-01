@@ -266,6 +266,14 @@ func (g *Gateway) workflowResume(c *gin.Context) {
 	)
 }
 
+func (g *Gateway) workflowCancel(c *gin.Context) {
+	g.proxyWorkflow(
+		c,
+		http.MethodPost,
+		"/v1/workflows/runs/"+url.PathEscape(c.Param("id"))+"/cancel",
+	)
+}
+
 // proxyWorkflowDecision relays an approval decision and, on success, emits an
 // approval.decided webhook event for the tenant.
 func (g *Gateway) proxyWorkflowDecision(c *gin.Context, path, defaultDecision string) {

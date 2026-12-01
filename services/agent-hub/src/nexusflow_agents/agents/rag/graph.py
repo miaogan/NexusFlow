@@ -21,6 +21,8 @@ class RetrievalOptions:
 
     multi_query_enabled: bool = False
     max_queries: int = 3
+    # Expansion is on demand: only when the first pass returns fewer results.
+    multi_query_min_results: int = 3
     hyde_enabled: bool = False
     hyde_min_results: int = 1
     score_threshold: float = 0.0
@@ -154,9 +156,8 @@ class ChatGraph:
         synchronous and streaming paths share identical behaviour.
         """
         effective_top_k = self._adaptive_top_k(query, top_k)
-        queries = self._plan_queries(query)
         lists, trace_id = self._search_many(
-            queries,
+            [query],
             tenant_id=tenant_id,
             top_k=effective_top_k,
             kb_id=kb_id,
@@ -164,6 +165,32 @@ class ChatGraph:
             auth_header=auth_header,
         )
         fused = rrf_fuse(lists, limit=effective_top_k)
+
+        # Multi-query is opt-in and on demand: a healthy first pass avoids the
+        # extra LLM + recall fan-out entirely.
+        if (
+            len(fused) < max(1, self._options.multi_query_min_results)
+            and self._options.multi_query_enabled
+            and self._options.max_queries > 1
+            and self._planner is not None
+        ):
+            rewritten = [
+                item
+                for item in self._planner.expand(query)
+                if item.strip() and item.strip() != query.strip()
+            ][: self._options.max_queries - 1]
+            if rewritten:
+                extra_lists, extra_trace = self._search_many(
+                    rewritten,
+                    tenant_id=tenant_id,
+                    top_k=effective_top_k,
+                    kb_id=kb_id,
+                    filters=filters,
+                    auth_header=auth_header,
+                )
+                lists = [*lists, *extra_lists]
+                fused = rrf_fuse(lists, limit=effective_top_k)
+                trace_id = trace_id or extra_trace
 
         if (
             len(fused) < max(1, self._options.hyde_min_results)
@@ -212,15 +239,6 @@ class ChatGraph:
         if length >= 120:
             return max(3, top_k - 1)
         return top_k
-
-    def _plan_queries(self, query: str) -> list[str]:
-        if (
-            not self._options.multi_query_enabled
-            or self._options.max_queries <= 1
-            or self._planner is None
-        ):
-            return [query]
-        return self._planner.expand(query)
 
     def _search_many(
         self,

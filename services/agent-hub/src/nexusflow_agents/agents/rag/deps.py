@@ -64,6 +64,7 @@ def get_chat_graph() -> ChatGraph:
     options = RetrievalOptions(
         multi_query_enabled=bool(planner) and settings.multi_query_enabled,
         max_queries=settings.multi_query_max,
+        multi_query_min_results=settings.multi_query_min_results,
         hyde_enabled=bool(planner) and settings.hyde_enabled,
         hyde_min_results=settings.hyde_min_results,
         score_threshold=settings.score_threshold,

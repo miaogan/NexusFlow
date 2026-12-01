@@ -336,6 +336,7 @@ func (g *Gateway) Router() *gin.Engine {
 	v1.GET("/workflows/runs/:id/children", RequirePermission("workflow:run"), g.workflowRunChildren)
 	v1.POST("/workflows/runs/:id/approve", RequirePermission("workflow:run"), g.workflowApprove)
 	v1.POST("/workflows/runs/:id/resume", RequirePermission("workflow:run"), g.workflowResume)
+	v1.POST("/workflows/runs/:id/cancel", RequirePermission("workflow:run"), g.workflowCancel)
 	v1.GET("/me", g.me)
 	// Runtime mode and degradation self-check for the console overview.
 	v1.GET("/system/capabilities", g.systemCapabilities)
@@ -912,11 +913,14 @@ func (g *Gateway) search(c *gin.Context) {
 		FinalTopN int32             `json:"final_top_n"`
 		Filters   map[string]string `json:"filters"`
 	}{body.Query, routes, body.Rerank, body.FinalTopN, filters})
+	cacheVersion := int64(0)
 	if g.searchCache != nil {
-		if cached, hit := g.searchCache.Get(ctx, principal.TenantID, indexID, cacheRequest); hit {
+		if cached, version, hit := g.searchCache.Get(ctx, principal.TenantID, indexID, cacheRequest); hit {
 			g.recordQuery(c)
 			c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
 			return
+		} else {
+			cacheVersion = version
 		}
 	}
 
@@ -954,7 +958,9 @@ func (g *Gateway) search(c *gin.Context) {
 		return
 	}
 	if g.searchCache != nil {
-		g.searchCache.Set(ctx, principal.TenantID, indexID, cacheRequest, payload)
+		// Write under the version observed before the query so a concurrent
+		// invalidation cannot park stale results under the fresh version.
+		g.searchCache.Set(ctx, principal.TenantID, indexID, cacheVersion, cacheRequest, payload)
 	}
 	c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
 }
@@ -971,6 +977,7 @@ type feedbackReq struct {
 	TraceID         string            `json:"trace_id"`
 	MessageID       string            `json:"message_id"`
 	ConversationID  string            `json:"conversation_id"`
+	KBID            string            `json:"kb_id"`
 	Name            string            `json:"name"`
 	Value           *float64          `json:"value"`
 	Comment         string            `json:"comment"`
@@ -1033,6 +1040,15 @@ func (g *Gateway) submitFeedback(c *gin.Context) {
 		g.logger.Error("persist feedback failed", "tenant", p.TenantID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
+	}
+	// Ratings feed online down-ranking, so cached searches for the same KB must
+	// not keep serving the pre-feedback ordering.
+	kbID := strings.TrimSpace(body.KBID)
+	if kbID == "" && body.Meta != nil {
+		kbID = strings.TrimSpace(body.Meta["kb_id"])
+	}
+	if kbID != "" {
+		g.invalidateSearchCache(c.Request.Context(), p.TenantID, kbID)
 	}
 
 	if body.TraceID != "" && g.tracer != nil {

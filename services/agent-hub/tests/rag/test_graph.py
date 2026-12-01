@@ -129,6 +129,35 @@ def test_retrieve_merges_sub_queries() -> None:
     assert out["trace_id"] == "trace-原始问题"
 
 
+def test_retrieve_skips_multi_query_when_first_pass_is_enough() -> None:
+    retriever = ScriptedRetriever(
+        lambda call: (
+            [
+                {"chunk_id": f"c{index}", "content": "hit", "score": 0.9}
+                for index in range(4)
+            ],
+            "trace-first",
+        )
+    )
+    graph = ChatGraph(
+        retriever,
+        FakeGenerator(),
+        planner=_planner('["改写一", "改写二"]'),
+        options=RetrievalOptions(
+            multi_query_enabled=True,
+            max_queries=3,
+            multi_query_min_results=3,
+            adaptive_top_k=False,
+        ),
+    )
+
+    out = graph.retrieve(query="原始问题", tenant_id="t1", top_k=4)
+
+    assert [call["query"] for call in retriever.calls] == ["原始问题"]
+    assert len(out["chunks"]) == 4
+    assert out["trace_id"] == "trace-first"
+
+
 def test_retrieve_uses_hyde_when_first_pass_is_empty() -> None:
     retriever = ScriptedRetriever(
         lambda call: (

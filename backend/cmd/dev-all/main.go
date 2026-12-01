@@ -239,8 +239,12 @@ func main() {
 		}
 	}
 	wfRegistry.Register(workflow.NewNL2SQLNode(nl2sqlOpts...))
-	// Generic integration nodes: HTTP request and LLM prompt templates.
-	wfRegistry.Register(workflow.NewHTTPNode(cfg.WorkflowHTTPTimeout))
+	// Generic integration nodes: HTTP request (with SSRF guard) and LLM prompt
+	// templates.
+	wfRegistry.Register(workflow.NewHTTPNode(cfg.WorkflowHTTPTimeout, webhook.TargetPolicy{
+		AllowPrivate:  cfg.WorkflowHTTPAllowPrivate,
+		HostAllowlist: cfg.WorkflowHTTPAllowedHosts,
+	}))
 	wfRegistry.Register(workflow.NewLLMNode(
 		cfg.WorkflowLLMBaseURL, cfg.WorkflowLLMAPIKey, cfg.WorkflowLLMModel, cfg.WorkflowLLMTimeout,
 	))

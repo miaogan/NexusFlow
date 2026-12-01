@@ -34,22 +34,30 @@ def stale_ids(old_ids: set[str], new_ids: set[str]) -> list[str]:
     return sorted(old_ids - new_ids)
 
 
-def reusable_ids(old_ids: set[str], new_ids: set[str]) -> set[str]:
-    """Chunk ids whose content hash is unchanged since the previous index.
+def reusable_ids(
+    old_models: dict[str, str], new_ids: set[str], fingerprint: str
+) -> set[str]:
+    """Chunk ids whose content and embedding model are unchanged.
 
-    Stable ids are derived from ``(task_id, chunk_index, content)``, so an id
-    present in both sets means the chunk text is byte-identical and its stored
-    vector is still valid.
+    Stable ids are derived from ``(task_id, chunk_index, content)``. Reusing a
+    point is only safe when its payload records the same embedding model;
+    points written before fingerprints existed are re-embedded once.
     """
-    return old_ids & new_ids
+    return {
+        chunk_id for chunk_id in new_ids if old_models.get(chunk_id) == fingerprint
+    }
 
 
+def embedding_fingerprint(request: IndexRequest) -> str:
+    model = (request.embedding_model or settings.embedding_model or "").strip()
+    return model or "default"
 
-def _task_point_ids(client, collection: str, task_id: str) -> set[str]:
+
+def _task_point_models(client, collection: str, task_id: str) -> dict[str, str]:
     from qdrant_client import models as qmodels
 
     if not client.collection_exists(collection):
-        return set()
+        return {}
     flt = qmodels.Filter(
         must=[
             qmodels.FieldCondition(
@@ -57,7 +65,7 @@ def _task_point_ids(client, collection: str, task_id: str) -> set[str]:
             )
         ]
     )
-    ids: set[str] = set()
+    models: dict[str, str] = {}
     offset = None
     while True:
         points, offset = client.scroll(
@@ -65,12 +73,14 @@ def _task_point_ids(client, collection: str, task_id: str) -> set[str]:
             scroll_filter=flt,
             limit=256,
             offset=offset,
-            with_payload=False,
+            with_payload=["embedding_model"],
         )
-        ids.update(str(point.id) for point in points)
+        for point in points:
+            payload = point.payload or {}
+            models[str(point.id)] = str(payload.get("embedding_model") or "")
         if offset is None:
             break
-    return ids
+    return models
 
 
 def _sparse_payload(task_id: str, node) -> dict[str, str]:
@@ -178,25 +188,32 @@ def index_markdown(request: IndexRequest) -> IndexResponse:
     from app.core.vectorstore import get_vector_store
 
     qdrant = None
-    old_ids: set[str] = set()
+    old_models: dict[str, str] = {}
     try:
         from qdrant_client import QdrantClient
 
         qdrant = QdrantClient(url=settings.qdrant_url)
         # Snapshot the previous points before the upsert so the cleanup below
         # only removes what the rebuild actually replaced.
-        old_ids = _task_point_ids(qdrant, collection, request.task_id)
+        old_models = _task_point_models(qdrant, collection, request.task_id)
     except Exception as exc:  # noqa: BLE001 - cleanup is best-effort
         logger.warning("snapshot old points failed for %s: %s", collection, exc)
         qdrant = None
 
     vector_store = get_vector_store(collection)
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
+    fingerprint = embedding_fingerprint(request)
     new_ids = {str(node.node_id) for node in nodes}
-    reusable = reusable_ids(old_ids, new_ids) if settings.incremental_index_enabled else set()
-    write_nodes = [
-        node for node in nodes if str(node.node_id) not in reusable
-    ]
+    for node in nodes:
+        # Stored with every chunk so a later rebuild can tell whether the
+        # vector was produced by the same embedding model.
+        node.metadata["embedding_model"] = fingerprint
+    reusable = (
+        reusable_ids(old_models, new_ids, fingerprint)
+        if settings.incremental_index_enabled
+        else set()
+    )
+    write_nodes = [node for node in nodes if str(node.node_id) not in reusable]
     if reusable:
         logger.info(
             "incremental index skipped %d unchanged chunks for %s",
@@ -216,7 +233,7 @@ def index_markdown(request: IndexRequest) -> IndexResponse:
 
     deleted = 0
     if qdrant is not None:
-        stale = stale_ids(old_ids, new_ids)
+        stale = stale_ids(set(old_models), new_ids)
         if stale:
             try:
                 from qdrant_client import models as qmodels

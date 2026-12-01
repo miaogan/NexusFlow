@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nexusflow/nexusflow/backend/internal/webhook"
 )
 
 // maxHTTPNodeResponseBytes caps how much of a third-party response is kept.
@@ -19,16 +21,25 @@ const maxHTTPNodeResponseBytes = 4 << 20
 var templateRef = regexp.MustCompile(`\$\{([A-Za-z0-9_.-]+)\}`)
 
 // HTTPNode performs one HTTP request for a DAG. URL, headers and body support
-// "${node.field}" references so upstream outputs can drive the call.
+// "${node.field}" references so upstream outputs can drive the call. The
+// target policy rejects private/loopback addresses (SSRF) unless explicitly
+// allowed, and re-validates on every dial to block DNS rebinding.
 type HTTPNode struct {
 	client *http.Client
+	policy webhook.TargetPolicy
 }
 
-func NewHTTPNode(timeout time.Duration) *HTTPNode {
+func NewHTTPNode(timeout time.Duration, policy webhook.TargetPolicy) *HTTPNode {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	return &HTTPNode{client: &http.Client{Timeout: timeout}}
+	return &HTTPNode{
+		client: &http.Client{
+			Timeout:   timeout,
+			Transport: &http.Transport{DialContext: policy.DialContext},
+		},
+		policy: policy,
+	}
 }
 
 func (n *HTTPNode) Type() string { return "http" }
@@ -57,6 +68,9 @@ func (n *HTTPNode) Run(
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, fmt.Errorf("http node: url must use http or https")
+	}
+	if err := n.policy.Validate(ctx, rawURL); err != nil {
+		return nil, fmt.Errorf("http node: %w", err)
 	}
 
 	var body io.Reader

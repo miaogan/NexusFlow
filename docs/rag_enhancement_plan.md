@@ -117,3 +117,20 @@
   - 开关：`LLAMAINDEX_INCREMENTAL_INDEX_ENABLED`；切换 embedding 模型需全量重建
 - [ ] P2-11 多模态
   - 待视觉 embedding / VLM 选型与容量评估，按验收口径先出设计文档再实施
+
+## 5. 第二轮加固
+
+- [x] 检索缓存失效补齐
+  - 读路径返回版本号，写缓存使用查询前的版本，避免失效与回填竞态写出“新版本旧结果”
+  - 索引完成/失败事件（`task.completed` / `index.completed` / `task.failed`）按 `kb_id` 失效缓存
+  - 反馈提交（携带 `kb_id` 或 `meta.kb_id`）后失效缓存，避免旧排序继续命中
+- [x] http 节点 SSRF 护栏
+  - 复用 webhook 的 `TargetPolicy`：默认拒绝回环/私网/链路本地地址，支持 `WORKFLOW_HTTP_ALLOWED_HOSTS` 白名单
+  - 每次拨号重新校验解析结果，阻断 DNS rebinding；本地 compose 默认允许私网，生产示例默认关闭
+- [x] multi-query 默认关闭 + 按需触发
+  - `RAG_MULTI_QUERY_ENABLED` 默认 `false`；开启后仅当首轮结果少于 `RAG_MULTI_QUERY_MIN_RESULTS` 才调用 LLM 扩展
+- [x] 工作流 cancel + 节点 retry
+  - `POST /v1/workflows/runs/{id}/cancel`（网关同路径）：本地执行通过 per-run context 中断并落库 `CANCELED`；审批等待中的运行直接标记取消
+  - `/v1/workflows/run` 支持调用方传入 `run_id`；节点 `config.retry` / `retry_backoff_ms` 控制失败重试（上限 5 次）
+- [x] 增量索引模型指纹
+  - 每个切块写入 `embedding_model` payload；仅指纹一致才复用已有点，切换模型或旧数据自动重嵌

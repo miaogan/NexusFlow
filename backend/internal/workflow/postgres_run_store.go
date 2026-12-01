@@ -484,7 +484,7 @@ func approvalIDFor(runID, nodeID string) string {
 
 func isTerminal(status string) bool {
 	switch RunStatus(status) {
-	case RunSucceeded, RunFailed, RunRejected:
+	case RunSucceeded, RunFailed, RunRejected, RunCanceled:
 		return true
 	default:
 		return false

@@ -15,6 +15,7 @@ const (
 	RunSucceeded RunStatus = "COMPLETED"
 	RunFailed    RunStatus = "FAILED"
 	RunRejected  RunStatus = "REJECTED"
+	RunCanceled  RunStatus = "CANCELED"
 )
 
 // RunState is the checkpoint saved when a run suspends on human approval.

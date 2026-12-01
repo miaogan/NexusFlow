@@ -96,10 +96,42 @@ type Engine struct {
 	logger   *slog.Logger
 	events   webhook.Publisher
 	sink     EventSink
+
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
 }
 
 func NewEngine(registry *Registry, logger *slog.Logger) *Engine {
-	return &Engine{registry: registry, logger: logger}
+	return &Engine{
+		registry: registry,
+		logger:   logger,
+		cancels:  make(map[string]context.CancelFunc),
+	}
+}
+
+// Cancel stops a run executing in this process. It returns false when the run
+// is not active here (already finished, or owned by another replica).
+func (e *Engine) Cancel(runID string) bool {
+	e.mu.Lock()
+	cancel, ok := e.cancels[runID]
+	e.mu.Unlock()
+	if !ok {
+		return false
+	}
+	cancel()
+	return true
+}
+
+func (e *Engine) registerCancel(runID string, cancel context.CancelFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cancels[runID] = cancel
+}
+
+func (e *Engine) unregisterCancel(runID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.cancels, runID)
 }
 
 // WithEventPublisher emits workflow.completed / workflow.failed webhooks for
@@ -261,6 +293,15 @@ func (e *Engine) RunWithOptions(
 	if result.RunID == "" {
 		result.RunID = fmt.Sprintf("run-%d", time.Now().UnixNano())
 	}
+	// Cancellation is per run: HTTP cancel and client disconnects both stop
+	// node execution, and the final state records CANCELED instead of FAILED.
+	runCtx, cancelRun := context.WithCancel(ctx)
+	e.registerCancel(result.RunID, cancelRun)
+	defer func() {
+		e.unregisterCancel(result.RunID)
+		cancelRun()
+	}()
+	ctx = runCtx
 	if opts.Resume != nil {
 		state := opts.Resume
 		result.RunID = state.ID
@@ -346,7 +387,7 @@ func (e *Engine) RunWithOptions(
 				if spec.Type == "loop" {
 					runConfig = withLoopNodeID(spec.Config, id)
 				}
-				out, runErr := node.Run(ctx, ec, runConfig)
+				out, runErr := e.runNodeWithRetry(ctx, node, ec, runConfig)
 				res := NodeResult{NodeID: id, Output: out, Duration: time.Since(start)}
 				if runErr != nil {
 					res.Error = runErr.Error()
@@ -369,6 +410,13 @@ func (e *Engine) RunWithOptions(
 					continue
 				}
 				result.Results = append(result.Results, res)
+				if ctx.Err() != nil {
+					e.logger.Info("run canceled", "dag", dag.Name, "node", id)
+					result.Output = ec.Snapshot()
+					result.Status = string(RunCanceled)
+					e.save(opts, result, dag, input, "run canceled")
+					return result, context.Canceled
+				}
 				e.logger.Warn("node failed", "dag", dag.Name, "node", id, "error", res.Error)
 				result.Output = ec.Snapshot()
 				result.Status = string(RunFailed)
@@ -437,6 +485,49 @@ func (e *Engine) RunWithOptions(
 }
 
 // save persists a finished or failed run when a store is configured.
+// runNodeWithRetry executes one node, honouring config.retry (attempts) and
+// config.retry_backoff_ms (base backoff, doubled per attempt). Cancellation
+// stops retries immediately.
+func (e *Engine) runNodeWithRetry(
+	ctx context.Context,
+	node Node,
+	ec *ExecutionContext,
+	config map[string]any,
+) (map[string]any, error) {
+	attempts := intConfig(config, "retry", 1)
+	if attempts < 1 {
+		attempts = 1
+	}
+	if attempts > 5 {
+		attempts = 5
+	}
+	backoff := time.Duration(intConfig(config, "retry_backoff_ms", 200)) * time.Millisecond
+	if backoff < 0 {
+		backoff = 0
+	}
+	var out map[string]any
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		out, err = node.Run(ctx, ec, config)
+		if err == nil || ctx.Err() != nil || attempt == attempts {
+			return out, err
+		}
+		e.logger.Warn("node failed, retrying", "type", node.Type(), "attempt", attempt, "error", err)
+		delay := backoff * time.Duration(attempt)
+		if delay > 5*time.Second {
+			delay = 5 * time.Second
+		}
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return out, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+	}
+	return out, err
+}
+
 func (e *Engine) save(
 	opts RunOptions,
 	result *RunResult,

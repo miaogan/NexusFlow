@@ -365,6 +365,9 @@ func (g *Gateway) ingestWebhookEvent(c *gin.Context) {
 	if evt.ID == "" {
 		evt.ID = uuid.NewString()
 	}
+	// Indexing finished/failed: cached searches taken during the run may still
+	// describe the old index, so refresh this KB before fan-out.
+	g.invalidateFromEvent(evt)
 	g.webhooks.Publish(c.Request.Context(), evt)
 	c.JSON(http.StatusAccepted, gin.H{"accepted": true, "event_id": evt.ID})
 }

@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 
+	"github.com/nexusflow/nexusflow/backend/internal/webhook"
 	pb "github.com/nexusflow/nexusflow/backend/pb/vectorization/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -13,6 +15,7 @@ import (
 
 type fakeSearchCache struct {
 	entries       map[string][]byte
+	version       int64
 	gets          int
 	sets          int
 	invalidations int
@@ -22,23 +25,28 @@ func newFakeSearchCache() *fakeSearchCache {
 	return &fakeSearchCache{entries: map[string][]byte{}}
 }
 
-func (f *fakeSearchCache) key(tenantID, indexID string, request []byte) string {
-	return tenantID + "|" + indexID + "|" + string(request)
+func (f *fakeSearchCache) key(tenantID, indexID string, version int64, request []byte) string {
+	return tenantID + "|" + indexID + "|" + strconv.FormatInt(version, 10) + "|" + string(request)
 }
 
-func (f *fakeSearchCache) Get(_ context.Context, tenantID, indexID string, request []byte) ([]byte, bool) {
+func (f *fakeSearchCache) Get(
+	_ context.Context, tenantID, indexID string, request []byte,
+) ([]byte, int64, bool) {
 	f.gets++
-	data, ok := f.entries[f.key(tenantID, indexID, request)]
-	return data, ok
+	data, ok := f.entries[f.key(tenantID, indexID, f.version, request)]
+	return data, f.version, ok
 }
 
-func (f *fakeSearchCache) Set(_ context.Context, tenantID, indexID string, request, payload []byte) {
+func (f *fakeSearchCache) Set(
+	_ context.Context, tenantID, indexID string, version int64, request, payload []byte,
+) {
 	f.sets++
-	f.entries[f.key(tenantID, indexID, request)] = payload
+	f.entries[f.key(tenantID, indexID, version, request)] = payload
 }
 
 func (f *fakeSearchCache) Invalidate(_ context.Context, _, _ string) {
 	f.invalidations++
+	f.version++
 	f.entries = map[string][]byte{}
 }
 
@@ -79,6 +87,65 @@ func TestUploadInvalidatesSearchCache(t *testing.T) {
 	})
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("upload: %d %s", w.Code, w.Body.String())
+	}
+	if cache.invalidations != 1 {
+		t.Fatalf("invalidations = %d, want 1", cache.invalidations)
+	}
+}
+
+func TestSearchCacheDoesNotPersistStaleResultAfterInvalidation(t *testing.T) {
+	cache := newFakeSearchCache()
+	ctx := context.Background()
+	request := []byte(`{"query":"q"}`)
+
+	_, version, hit := cache.Get(ctx, "t1", "default", request)
+	if hit {
+		t.Fatal("unexpected cache hit on empty cache")
+	}
+	// An index mutation lands between the search and its cache write.
+	cache.Invalidate(ctx, "t1", "default")
+	cache.Set(ctx, "t1", "default", version, request, []byte(`{"chunks":[]}`))
+
+	if _, _, hit := cache.Get(ctx, "t1", "default", request); hit {
+		t.Fatal("stale entry written under the old version must stay unreachable")
+	}
+}
+
+func TestIndexCompletionEventInvalidatesSearchCache(t *testing.T) {
+	g := newIdentityGateway(t)
+	cache := newFakeSearchCache()
+	g.searchCache = cache
+
+	g.invalidateFromEvent(webhook.Event{
+		Type:     webhook.EventTaskCompleted,
+		TenantID: "t1",
+		Payload:  map[string]any{"kb_id": "kb-1"},
+	})
+	if cache.invalidations != 1 {
+		t.Fatalf("invalidations = %d, want 1", cache.invalidations)
+	}
+	g.invalidateFromEvent(webhook.Event{
+		Type:     "unrelated.event",
+		TenantID: "t1",
+		Payload:  map[string]any{"kb_id": "kb-1"},
+	})
+	if cache.invalidations != 1 {
+		t.Fatalf("unrelated event must not invalidate, got %d", cache.invalidations)
+	}
+}
+
+func TestFeedbackInvalidatesSearchCache(t *testing.T) {
+	g := newIdentityGateway(t)
+	cache := newFakeSearchCache()
+	g.searchCache = cache
+	h := g.Router()
+	admin := loginToken(t, h, "admin", "admin123")
+
+	w := call(t, h, http.MethodPost, "/v1/feedback", admin, map[string]any{
+		"trace_id": "tr-1", "value": 1, "kb_id": "kb-1",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("feedback: %d %s", w.Code, w.Body.String())
 	}
 	if cache.invalidations != 1 {
 		t.Fatalf("invalidations = %d, want 1", cache.invalidations)

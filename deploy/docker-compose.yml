@@ -379,6 +379,10 @@ services:
       # http / llm workflow nodes. LLM creds empty -> llm node fails with a
       # clear configuration error; http only needs the target URL in the DAG.
       WORKFLOW_HTTP_TIMEOUT: ${WORKFLOW_HTTP_TIMEOUT:-20s}
+      # SSRF guard for the http node: local compose permits private targets so
+      # DAGs can call sibling services; set false and use an allowlist in prod.
+      WORKFLOW_HTTP_ALLOW_PRIVATE: ${WORKFLOW_HTTP_ALLOW_PRIVATE:-true}
+      WORKFLOW_HTTP_ALLOWED_HOSTS: ${WORKFLOW_HTTP_ALLOWED_HOSTS:-}
       WORKFLOW_LLM_BASE_URL: ${WORKFLOW_LLM_BASE_URL:-}
       WORKFLOW_LLM_API_KEY: ${WORKFLOW_LLM_API_KEY:-}
       WORKFLOW_LLM_MODEL: ${WORKFLOW_LLM_MODEL:-gpt-4o-mini}
@@ -511,9 +515,11 @@ services:
       RAG_PII_ENABLED: ${RAG_PII_ENABLED:-false}
       RAG_PII_RESTORE_OUTPUT: ${RAG_PII_RESTORE_OUTPUT:-false}
       RAG_DEFAULT_TOP_K: "5"
-      # Query understanding: sub-query expansion / HyDE / adaptive thresholds.
-      RAG_MULTI_QUERY_ENABLED: ${RAG_MULTI_QUERY_ENABLED:-true}
+      # Query understanding: sub-query expansion is off by default and only
+      # triggered when the first pass returns fewer than the minimum results.
+      RAG_MULTI_QUERY_ENABLED: ${RAG_MULTI_QUERY_ENABLED:-false}
       RAG_MULTI_QUERY_MAX: ${RAG_MULTI_QUERY_MAX:-3}
+      RAG_MULTI_QUERY_MIN_RESULTS: ${RAG_MULTI_QUERY_MIN_RESULTS:-3}
       RAG_HYDE_ENABLED: ${RAG_HYDE_ENABLED:-true}
       RAG_HYDE_MIN_RESULTS: ${RAG_HYDE_MIN_RESULTS:-1}
       RAG_SCORE_THRESHOLD: ${RAG_SCORE_THRESHOLD:-0}

@@ -59,8 +59,12 @@ func main() {
 		registry.Register(workflow.NewSandboxStageNode(pb.NewSandboxExecutionServiceClient(conn)))
 	}
 	registry.Register(newNL2SQLNode(ctx, cfg, logger))
-	// Generic integration nodes: HTTP request and LLM prompt templates.
-	registry.Register(workflow.NewHTTPNode(cfg.WorkflowHTTPTimeout))
+	// Generic integration nodes: HTTP request (with SSRF guard) and LLM prompt
+	// templates.
+	registry.Register(workflow.NewHTTPNode(cfg.WorkflowHTTPTimeout, webhook.TargetPolicy{
+		AllowPrivate:  cfg.WorkflowHTTPAllowPrivate,
+		HostAllowlist: cfg.WorkflowHTTPAllowedHosts,
+	}))
 	registry.Register(workflow.NewLLMNode(
 		cfg.WorkflowLLMBaseURL, cfg.WorkflowLLMAPIKey, cfg.WorkflowLLMModel, cfg.WorkflowLLMTimeout,
 	))

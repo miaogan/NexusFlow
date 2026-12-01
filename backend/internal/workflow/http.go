@@ -16,6 +16,9 @@ type HTTPRunRequest struct {
 	DAG          DAG            `json:"dag"`
 	Input        map[string]any `json:"input"`
 	DefinitionID string         `json:"definition_id"`
+	// RunID lets a caller cancel a known in-flight run without polling the
+	// run store (which is written when the run finishes).
+	RunID string `json:"run_id"`
 }
 
 // definitionRequest is the create/update body for saved workflows.
@@ -123,6 +126,7 @@ func NewHTTPHandler(engine *Engine, registry *Registry, opts ...HTTPOption) http
 			c.Request.Context(), &body.DAG, body.Input,
 			RunOptions{
 				Meta: meta, Store: options.store, DefinitionID: body.DefinitionID,
+				RunID: body.RunID,
 			},
 		)
 		if err != nil {
@@ -528,6 +532,68 @@ func NewHTTPHandler(engine *Engine, registry *Registry, opts ...HTTPOption) http
 			return
 		}
 		c.JSON(http.StatusOK, state)
+	})
+	// Cancel a running or approval-waiting run. Local executions stop through
+	// the engine's per-run context; waiting runs are marked CANCELED directly.
+	v1.POST("/runs/:id/cancel", func(c *gin.Context) {
+		id := c.Param("id")
+		meta := requestMeta(c)
+		var state *RunState
+		if options.store != nil {
+			loaded, ok := options.store.Get(id)
+			if ok {
+				if loaded.Meta.TenantID != "" && meta.TenantID != loaded.Meta.TenantID {
+					c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+					return
+				}
+				if isTerminal(loaded.Status) {
+					c.JSON(http.StatusConflict, gin.H{"error": "run already finished", "status": loaded.Status})
+					return
+				}
+				state = loaded
+			}
+		}
+		if state == nil {
+			// The run store is written when a run finishes, so an active run
+			// with a caller-supplied ID is not persisted yet.
+			if engine.Cancel(id) {
+				c.JSON(http.StatusAccepted, gin.H{"run_id": id, "status": string(RunCanceled)})
+				return
+			}
+			c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+			return
+		}
+		if state.Status == string(RunWaitingApproval) {
+			var updated *RunState
+			ok, err := transitionRun(options.store, id, RunWaitingApproval, func(st *RunState) error {
+				st.Status = string(RunCanceled)
+				st.Error = "run canceled"
+				st.UpdatedAt = time.Now()
+				updated = st
+				return nil
+			})
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			if !ok {
+				c.JSON(http.StatusConflict, gin.H{"error": "run is not waiting for approval"})
+				return
+			}
+			if latest, found := options.store.Get(id); found {
+				updated = latest
+			}
+			c.JSON(http.StatusOK, updated)
+			return
+		}
+		if engine.Cancel(id) {
+			c.JSON(http.StatusAccepted, gin.H{"run_id": id, "status": string(RunCanceled)})
+			return
+		}
+		c.JSON(http.StatusConflict, gin.H{
+			"error":  "run is not executing in this process",
+			"status": state.Status,
+		})
 	})
 	v1.POST("/runs/:id/approve", func(c *gin.Context) {
 		decideRun(c, engine, options)

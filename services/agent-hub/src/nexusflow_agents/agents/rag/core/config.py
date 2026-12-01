@@ -26,10 +26,11 @@ class Settings(BaseSettings):
     default_top_k: int = 5
     max_top_k: int = 50
 
-    # Query understanding and retrieval tuning. Multi-query expansion and HyDE
-    # require an LLM; they silently fall back when it is unavailable.
-    multi_query_enabled: bool = True
+    # Query understanding and retrieval tuning. Multi-query expansion is
+    # opt-in and only fires when the first pass is weak; HyDE requires an LLM.
+    multi_query_enabled: bool = False
     multi_query_max: int = 3
+    multi_query_min_results: int = 3
     hyde_enabled: bool = True
     hyde_min_results: int = 1
     query_plan_timeout_seconds: float = 8.0

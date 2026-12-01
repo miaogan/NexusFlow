@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nexusflow/nexusflow/backend/internal/webhook"
 )
 
 func TestHTTPNodeInterpolatesAndReturnsJSON(t *testing.T) {
@@ -28,7 +30,7 @@ func TestHTTPNodeInterpolatesAndReturnsJSON(t *testing.T) {
 		"query.text": "hello",
 		"token":      "tk-1",
 	})
-	node := NewHTTPNode(2 * time.Second)
+	node := NewHTTPNode(2*time.Second, webhook.TargetPolicy{AllowPrivate: true})
 	out, err := node.Run(context.Background(), ec, map[string]any{
 		"method":  "POST",
 		"url":     server.URL + "/hook?q=${query.text}",
@@ -62,7 +64,7 @@ func TestHTTPNodeSurfacesHTTPErrors(t *testing.T) {
 	}))
 	defer server.Close()
 
-	node := NewHTTPNode(time.Second)
+	node := NewHTTPNode(time.Second, webhook.TargetPolicy{AllowPrivate: true})
 	_, err := node.Run(context.Background(), NewExecutionContext(nil), map[string]any{
 		"url": server.URL,
 	})
@@ -72,7 +74,7 @@ func TestHTTPNodeSurfacesHTTPErrors(t *testing.T) {
 }
 
 func TestHTTPNodeRejectsNonHTTPURLs(t *testing.T) {
-	node := NewHTTPNode(time.Second)
+	node := NewHTTPNode(time.Second, webhook.TargetPolicy{AllowPrivate: true})
 	_, err := node.Run(context.Background(), NewExecutionContext(nil), map[string]any{
 		"url": "file:///etc/passwd",
 	})
@@ -81,8 +83,41 @@ func TestHTTPNodeRejectsNonHTTPURLs(t *testing.T) {
 	}
 }
 
+func TestHTTPNodeBlocksPrivateTargetsByDefault(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	node := NewHTTPNode(time.Second, webhook.TargetPolicy{})
+	_, err := node.Run(context.Background(), NewExecutionContext(nil), map[string]any{
+		"url": server.URL,
+	})
+	if err == nil || !strings.Contains(err.Error(), "private") {
+		t.Fatalf("expected SSRF guard, got %v", err)
+	}
+}
+
+func TestHTTPNodeHonoursHostAllowlist(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	node := NewHTTPNode(time.Second, webhook.TargetPolicy{
+		AllowPrivate:  true,
+		HostAllowlist: []string{"hooks.example.com"},
+	})
+	_, err := node.Run(context.Background(), NewExecutionContext(nil), map[string]any{
+		"url": server.URL,
+	})
+	if err == nil || !strings.Contains(err.Error(), "allowlist") {
+		t.Fatalf("expected host allowlist guard, got %v", err)
+	}
+}
+
 func TestHTTPNodeRequiresURL(t *testing.T) {
-	node := NewHTTPNode(time.Second)
+	node := NewHTTPNode(time.Second, webhook.TargetPolicy{AllowPrivate: true})
 	if _, err := node.Run(context.Background(), NewExecutionContext(nil), map[string]any{
 		"method": "GET",
 	}); err == nil {
